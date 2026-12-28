@@ -98,6 +98,7 @@ jobs:
       - name: Package .swoftyaddon archive
         run: |
           cp swofty.json stage/swofty.json
+          cp icon.png stage/icon.png
           cp README.md stage/README.md
           cp LICENSE stage/LICENSE
           chmod +x stage/bin/f1-ai-engineer-helper
