@@ -284,7 +284,7 @@ pub fn tools_list_payload() -> Value {
                         },
                         "car_setup_patch": {
                             "type": "object",
-                            "description": "Optional partial CarSetupData changes to stage in AI Commands. Garage-only sliders (wings, ARB, suspension, ride height, camber, toe, brake pressure, engine braking, tyre pressures, ballast, fuel) are MANUAL ONLY in F1 25's Garage Car Setup screen; only brake_bias_pct / on_throttle_diff_pct / off_throttle_diff_pct execute live on track."
+                            "description": "Optional partial CarSetupData changes — ALWAYS include exact numeric values whenever recommending any car setup adjustment so Swofty's Live -> Active Car Setup card immediately displays side-by-side Current -> Suggested comparisons (and AI Commands stages them). Garage-only sliders (wings, ARB, suspension, ride height, camber, toe, brake pressure, engine braking, tyre pressures, ballast, fuel) are MANUAL ONLY in F1 25's Garage Car Setup screen; only brake_bias_pct / on_throttle_diff_pct / off_throttle_diff_pct execute live on track."
                         },
                         "pit_strategy_patch": {
                             "type": "object",

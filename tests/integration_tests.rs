@@ -6943,3 +6943,165 @@ fn test_swofty_launcher_locale_auto_follow_zh_and_en() {
 
     let _ = std::fs::remove_dir_all(&swofty_root);
 }
+
+#[test]
+fn test_live_tab_active_car_setup_recommendations_and_matching() {
+    use std::sync::{Arc, Mutex};
+
+    use f1_ai_engineer::command_bridge::{AiCommandRequest, CarSetupPatch, WheelPatch};
+    use f1_ai_engineer::protocol::types::{CarSetupSnapshot, WheelValues};
+    use f1_ai_engineer::state::AppState;
+    use f1_ai_engineer::swofty_ui::UiController;
+
+    let swofty_root = std::env::temp_dir().join(format!(
+        "f1_25_live_setup_rec_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let addon_data_dir = swofty_root
+        .join("addon-data")
+        .join("tasteroid.ai-engineer-telemetry");
+    let cache_dir = swofty_root.join("cache");
+    std::fs::create_dir_all(&addon_data_dir).unwrap();
+    std::fs::create_dir_all(&cache_dir).unwrap();
+
+    let cfg = AddonConfig::default();
+    let shared = Arc::new(Mutex::new(AppState::new(
+        addon_data_dir.clone(),
+        cache_dir.clone(),
+        cfg,
+    )));
+    let mut ui = UiController::default();
+
+    // 1. Before any UDP CarSetup packet, an AI suggestion still shows proposed values cleanly.
+    let cmd_id_1 = {
+        let mut g = shared.lock().unwrap();
+        let commands_dir = g.config.commands_dir(&g.data_dir);
+        let rec = g
+            .command_bridge
+            .submit_with_bridge_hint(
+                AiCommandRequest {
+                    schema_version: 1,
+                    command_id: None,
+                    source: "llm:deepseek-chat".to_string(),
+                    created_at_utc: None,
+                    apply_mode: "next_garage_or_pit".to_string(),
+                    reason: "Add front wing and soften front ARB to cure mid-corner understeer."
+                        .to_string(),
+                    car_setup_patch: Some(CarSetupPatch {
+                        front_wing: Some(36),
+                        rear_wing: Some(30),
+                        front_anti_roll_bar: Some(6),
+                        brake_bias_pct: Some(54),
+                        tyre_pressure_psi: Some(WheelPatch {
+                            fl: Some(23.5),
+                            fr: Some(23.5),
+                            rl: None,
+                            rr: None,
+                        }),
+                        ..Default::default()
+                    }),
+                    pit_strategy_patch: None,
+                },
+                None,
+                &commands_dir,
+                false,
+            )
+            .unwrap();
+        rec.command_id
+    };
+
+    let view_no_udp = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(view_no_udp.contains("AI Setup · 6 to adjust"));
+    assert!(view_no_udp.contains("Rec 36 / 30"));
+    assert!(view_no_udp.contains("Rec 6 / -"));
+    assert!(view_no_udp.contains(&format!("apply_cmd:{cmd_id_1}")));
+    assert!(view_no_udp.contains(&format!("dismiss_cmd:{cmd_id_1}")));
+
+    // 2. Populate live CarSetupSnapshot -> Current -> Rec side-by-side diffs appear (EN & ZH).
+    {
+        let mut g = shared.lock().unwrap();
+        g.tracker.car_setup = Some(CarSetupSnapshot {
+            front_wing: 32,
+            rear_wing: 28,
+            on_throttle_diff_pct: 55,
+            off_throttle_diff_pct: 50,
+            front_camber: -2.5,
+            rear_camber: -1.0,
+            front_toe: 0.05,
+            rear_toe: 0.20,
+            front_suspension: 35,
+            rear_suspension: 12,
+            front_anti_roll_bar: 10,
+            rear_anti_roll_bar: 8,
+            front_ride_height: 22,
+            rear_ride_height: 48,
+            brake_pressure_pct: 100,
+            brake_bias_pct: 56,
+            engine_braking_pct: 50,
+            tyre_pressure_psi: WheelValues {
+                rl: 21.0,
+                rr: 21.0,
+                fl: 23.0,
+                fr: 23.0,
+            },
+            ballast: 0,
+            fuel_load_kg: 15.0,
+            next_front_wing_value: 32.0,
+        });
+    }
+
+    let view_en = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(view_en.contains("AI Setup · 6 to adjust"));
+    assert!(view_en.contains("32 / 28  →  Rec 36 / 30 (+4 / +2)"));
+    assert!(view_en.contains("10 / 8  →  Rec 6 / 8 (-4 / =)"));
+    assert!(view_en.contains("100% / 56% / 50%  →  Rec 100% / 54% / 50% (= / -2% / =)"));
+    assert!(view_en.contains("23.0 / 23.0 / 21.0 / 21.0  →  Rec 23.5 / 23.5 / 21.0 / 21.0"));
+    assert!(view_en.contains("AI Setup Advice (llm:deepseek-chat)"));
+
+    // Switch Swofty Launcher config to Simplified Chinese -> verify Chinese labels & pills
+    let launcher_cfg_path = swofty_root.join("config.json");
+    std::fs::write(&launcher_cfg_path, r#"{ "language": "zh-CN" }"#).unwrap();
+    let view_zh = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(view_zh.contains("AI 改车建议 · 6 项待调"));
+    assert!(view_zh.contains("32 / 28  →  建议 36 / 30 (+4 / +2)"));
+    assert!(view_zh.contains("AI 改车说明（llm:deepseek-chat）"));
+    assert!(view_zh.contains("标记已应用"));
+    assert!(view_zh.contains("忽略建议"));
+
+    // 3. Player adjusts all sliders in F1 25 garage to match -> card flips to Matched ✓
+    {
+        let mut g = shared.lock().unwrap();
+        let s = g.tracker.car_setup.as_mut().unwrap();
+        s.front_wing = 36;
+        s.rear_wing = 30;
+        s.front_anti_roll_bar = 6;
+        s.brake_bias_pct = 54;
+        s.tyre_pressure_psi.fl = 23.5;
+        s.tyre_pressure_psi.fr = 23.5;
+    }
+    let view_matched_zh = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(view_matched_zh.contains("AI 建议已全部匹配 ✓"));
+    assert!(view_matched_zh.contains("36 / 30  ✓ 已匹配"));
+
+    // 4. Dismiss clears the active suggestion from the Live card cleanly
+    let dismiss_res = ui
+        .handle_event(
+            &shared,
+            &serde_json::json!({ "click": { "id": format!("dismiss_cmd:{cmd_id_1}") } }),
+        )
+        .unwrap();
+    assert!(
+        dismiss_res["notice"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("已忽略改车建议 {cmd_id_1}"))
+    );
+    let view_after_dismiss = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(!view_after_dismiss.contains("AI 建议已全部匹配"));
+    assert!(!view_after_dismiss.contains("dismiss_cmd:"));
+
+    let _ = std::fs::remove_dir_all(&swofty_root);
+}
