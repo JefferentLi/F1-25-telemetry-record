@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "tasteroid.ai-engineer-telemetry",
   "name": "F1 25 AI Engineer Telemetry",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "author": "TAsteroid",
   "description": "F1 25 / F1 26 AI Race Engineer & UDP telemetry addon: real-time tyre/damage/weather HUD with live Current → AI Suggested car setup diffs, multi-CLI (Antigravity/Claude/Codex/Gemini) + OpenAI/DeepSeek API + 10-tool MCP server, in-game voice radio & live MFD/pit execution (24kHz TTS, anti-collision, auto-strategy), Markdown persona cards, on-demand race memory, and auto EN/ZH UI.",
   "license": "MIT",
