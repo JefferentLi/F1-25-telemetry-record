@@ -167,10 +167,13 @@ fn run_udp_loop(state: Arc<Mutex<AppState>>, stop: Arc<AtomicBool>) {
                             && guard.config.race_memory_auto_capture
                         {
                             trigger.ended_session.map(|snap| {
+                                let session_turns =
+                                    crate::radio_service::collect_recent_hot_turns(&guard);
                                 (
                                     guard.config.effective_export_dir(&guard.data_dir),
                                     guard.config.effective_persona_id().to_string(),
                                     snap,
+                                    session_turns,
                                     guard.config.engineer_language == "en",
                                 )
                             })
@@ -202,12 +205,19 @@ fn run_udp_loop(state: Arc<Mutex<AppState>>, stop: Arc<AtomicBool>) {
 
                     // Perform disk I/O outside `AppState` lock to avoid blocking HTTP/UI threads.
                     let export_result = prepared_export.map(write_prepared_export);
-                    if let Some((export_root, persona_id, snap, is_en)) = ended_session_task {
+                    if let Some((export_root, persona_id, snap, session_turns, is_en)) =
+                        ended_session_task
+                    {
                         let _ = crate::memory::append_session_summary(
                             &export_root,
                             &persona_id,
                             &snap,
                             is_en,
+                        );
+                        crate::radio_service::trigger_post_session_profile_reflection(
+                            &state,
+                            snap,
+                            session_turns,
                         );
                     }
 

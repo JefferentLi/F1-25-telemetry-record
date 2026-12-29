@@ -452,6 +452,9 @@ pub struct AddonConfig {
     pub race_memory_enabled: bool,
     /// Automatically record session summaries, pit/MFD actions, and radio exchanges to Markdown.
     pub race_memory_auto_capture: bool,
+    /// After each completed session (>= 1 lap), let the AI Engineer deliver a cooldown-lap radio sign-off
+    /// (reacting to start-to-finish position change) and consolidate `driver_profile.md` (default `true`).
+    pub race_memory_auto_profile_reflection: bool,
 }
 
 impl Default for AddonConfig {
@@ -463,7 +466,7 @@ impl Default for AddonConfig {
             recent_laps_window: 5,
             hotlap_selection: HotlapSelectionMode::FastestValid,
             custom_export_dir: String::new(),
-            save_per_lap_csv: true,
+            save_per_lap_csv: false,
             mcp_http_enabled: true,
             mcp_http_port: 20779,
             watch_command_file: true,
@@ -518,6 +521,7 @@ impl Default for AddonConfig {
             active_persona_id: crate::memory::DEFAULT_PERSONA_ID.to_string(),
             race_memory_enabled: true,
             race_memory_auto_capture: true,
+            race_memory_auto_profile_reflection: true,
         }
     }
 }

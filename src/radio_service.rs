@@ -3,10 +3,13 @@ use std::thread;
 
 use crate::agy_cli::build_agy_radio_prompt_with_context;
 use crate::command_bridge::{AiCommandRequest, CarSetupPatch, PitStrategyPatch, QueuedAiCommand};
-use crate::llm_client::{MemoryQueryContext, query_engineer_llm_with_memory};
+use crate::llm_client::{
+    MemoryQueryContext, query_engineer_llm_with_memory, reflect_session_into_driver_profile,
+};
 use crate::memory::{
-    HotRadioTurn, MemoryNoteDraft, RadioMemoryEntry, append_durable_note, append_radio_exchange,
-    build_hot_memory_context, fnv1a64, load_active_persona_text,
+    HotRadioTurn, MemoryNoteDraft, RadioMemoryEntry, SessionMemorySnapshot, append_durable_note,
+    append_radio_exchange, build_hot_memory_context, build_post_session_reflection_prompt, fnv1a64,
+    load_active_persona_text, read_driver_profile_parts, update_driver_profile_ai_section,
 };
 use crate::protocol::types::{is_race_session, session_type_name};
 use crate::radio_hub::{
@@ -16,7 +19,7 @@ use crate::state::AppState;
 use crate::tracker::AutoStrategyTrigger;
 use crate::voice_io::synthesize_radio_wav;
 
-fn collect_recent_hot_turns(guard: &AppState) -> Vec<HotRadioTurn> {
+pub fn collect_recent_hot_turns(guard: &AppState) -> Vec<HotRadioTurn> {
     guard
         .radio_hub
         .requests
@@ -1325,4 +1328,195 @@ pub fn execute_mfd_strategy_command(
         let _ = append_radio_exchange(&export_root, &persona_id, &entry, is_en);
     }
     Ok((cmd_record, outbound))
+}
+
+/// Automatically triggered after any completed session (`completed_laps >= 1`) when
+/// `race_memory_enabled && race_memory_auto_capture && race_memory_auto_profile_reflection`.
+/// In a single background call, asks the AI Engineer to:
+/// 1) Speak a concise 1-2 sentence cooldown-lap / post-session radio message reacting to
+///    start-to-finish position gain/loss, AND
+/// 2) Consolidate & deduplicate the persona's `driver_profile.md` AI Memory Bank.
+pub fn trigger_post_session_profile_reflection(
+    state: &Arc<Mutex<AppState>>,
+    snap: SessionMemorySnapshot,
+    session_turns: Vec<HotRadioTurn>,
+) -> Option<RadioRequestRecord> {
+    if snap.completed_laps < 1 {
+        return None;
+    }
+
+    let (cfg, export_root, is_en, use_cli, use_api, record) = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = guard.config.clone();
+        if !cfg.race_memory_enabled
+            || !cfg.race_memory_auto_capture
+            || !cfg.race_memory_auto_profile_reflection
+        {
+            return None;
+        }
+
+        let has_api_key = !cfg.llm_api_key.trim().is_empty();
+        let use_cli =
+            cfg.engineer_mode.uses_agy_cli() && (!cfg.engineer_mode.uses_llm() || !has_api_key);
+        let use_api = !use_cli && cfg.engineer_mode.uses_llm() && has_api_key;
+        if !use_cli && !use_api {
+            return None;
+        }
+
+        let is_en = cfg.engineer_language == "en";
+        let export_root = cfg.effective_export_dir(&guard.data_dir);
+        let pos_badge = match (
+            snap.start_position.filter(|&p| p > 0),
+            snap.final_position.filter(|&p| p > 0),
+        ) {
+            (Some(s), Some(f)) => {
+                let d = i16::from(s) - i16::from(f);
+                format!("P{s}→P{f} ({d:+})")
+            }
+            (None, Some(f)) => format!("P{f}"),
+            _ => format!("{}L", snap.completed_laps),
+        };
+        let label = if is_en {
+            format!(
+                "[Post-Session Debrief] {} · {} · {pos_badge}",
+                snap.track_name, snap.session_type
+            )
+        } else {
+            format!(
+                "[赛后总结与记忆库更新] {} · {} · {pos_badge}",
+                snap.track_name, snap.session_type
+            )
+        };
+        let rec = guard.radio_hub.create_request(
+            "post_session:debrief",
+            label,
+            snap.track_name.clone(),
+            snap.completed_laps.min(255) as u8,
+            RadioRequestStatus::ProcessingLlm,
+        );
+        guard.bump_ui_version();
+        (cfg, export_root, is_en, use_cli, use_api, rec)
+    };
+
+    let (effective_pid, persona_display_name, style_excerpt) =
+        resolve_persona_prompt_context(&cfg, &export_root);
+    let (manual_notes, existing_ai_bank) = read_driver_profile_parts(&export_root, &effective_pid);
+
+    if use_cli {
+        let prompt = build_post_session_reflection_prompt(
+            &persona_display_name,
+            &style_excerpt,
+            &manual_notes,
+            &existing_ai_bank,
+            &snap,
+            &session_turns,
+            Some(&record.id),
+            is_en,
+            true,
+        );
+        let send_res = {
+            let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.agy_bridge.send_turn(
+                record.id.clone(),
+                "post_session:debrief".to_string(),
+                prompt,
+                cfg,
+                Arc::clone(state),
+            )
+        };
+        if let Err(err) = send_res {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.radio_hub.mark_error(&record.id, err);
+            guard.bump_ui_version();
+        }
+        return Some(record);
+    }
+
+    if use_api {
+        let prompt = build_post_session_reflection_prompt(
+            &persona_display_name,
+            &style_excerpt,
+            &manual_notes,
+            &existing_ai_bank,
+            &snap,
+            &session_turns,
+            None,
+            is_en,
+            false,
+        );
+        let st = Arc::clone(state);
+        let req_id = record.id.clone();
+        let _ = thread::Builder::new()
+            .name("f1-post-session-reflect".to_string())
+            .spawn(move || {
+                match reflect_session_into_driver_profile(&cfg, &prompt, is_en) {
+                    Ok(reply) => {
+                        let mut bank_updated = false;
+                        if !reply.memory_bank_markdown.trim().is_empty()
+                            && update_driver_profile_ai_section(
+                                &export_root,
+                                &effective_pid,
+                                &reply.memory_bank_markdown,
+                                is_en,
+                            )
+                            .is_ok()
+                        {
+                            bank_updated = true;
+                        }
+
+                        if !reply.radio_reply.trim().is_empty() {
+                            let details = if bank_updated {
+                                if is_en {
+                                    "Post-session cooldown radio delivered & driver_profile.md Memory Bank updated.".to_string()
+                                } else {
+                                    "已完成赛后冷却圈电台播报，并同步更新长期记忆库（driver_profile.md）。".to_string()
+                                }
+                            } else {
+                                reply.radio_reply.clone()
+                            };
+                            let _ = submit_external_radio_reply(
+                                &st,
+                                Some(&req_id),
+                                &format!("llm:{}", cfg.llm_model),
+                                reply.radio_reply,
+                                Some(details),
+                                None,
+                                None,
+                                Vec::new(),
+                            );
+                        } else {
+                            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                            let summary_msg = if bank_updated {
+                                if is_en {
+                                    "Updated driver_profile.md Memory Bank.".to_string()
+                                } else {
+                                    "已更新工程师长期记忆库（driver_profile.md）。".to_string()
+                                }
+                            } else {
+                                "Post-session reflection completed.".to_string()
+                            };
+                            let _ = guard.radio_hub.mark_replied(
+                                Some(&req_id),
+                                &format!("llm:{}", cfg.llm_model),
+                                summary_msg,
+                                None,
+                                None,
+                                0,
+                                None,
+                                LiveGameActions::default(),
+                            );
+                            guard.bump_ui_version();
+                        }
+                    }
+                    Err(err) => {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.radio_hub.mark_error(&req_id, err);
+                        guard.bump_ui_version();
+                    }
+                }
+            });
+        return Some(record);
+    }
+
+    None
 }

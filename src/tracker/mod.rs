@@ -509,6 +509,8 @@ pub struct TelemetryTracker {
     pit_window_reminded_stint: Option<(u8, u8)>,
     /// `num_pit_stops` for the stint where Final-Call / Missed-Pit-Window reminder fired.
     pit_window_final_call_stint: Option<u8>,
+    /// Player's starting grid position captured on the grid / formation lap / start of Lap 1.
+    starting_grid_position: Option<u8>,
     session_summary_flushed: bool,
 }
 
@@ -577,6 +579,7 @@ impl TelemetryTracker {
             pre_race_briefing_fired: false,
             pit_window_reminded_stint: None,
             pit_window_final_call_stint: None,
+            starting_grid_position: None,
             session_summary_flushed: false,
         }
     }
@@ -731,6 +734,7 @@ impl TelemetryTracker {
             sc_periods: sess.num_safety_car_periods,
             vsc_periods: sess.num_virtual_safety_car_periods,
             red_flag_periods: sess.num_red_flag_periods,
+            start_position: self.starting_grid_position.filter(|&p| p > 0),
             final_position,
             total_cars,
             raw_archive_hint: self
@@ -1049,6 +1053,25 @@ impl TelemetryTracker {
                 let lap = lap_pkt.player;
                 let prev_dist = self.prev_lap_distance_m;
                 self.prev_lap_distance_m = Some(lap.lap_distance_m);
+
+                // Record starting grid position during Race/Sprint pre-start, formation lap, or initial Lap 1 frame.
+                if lap.car_position > 0 {
+                    let is_race = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| is_race_session(s.session_type_id));
+                    let in_formation = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.safety_car_status_id == 3);
+                    if is_race
+                        && (in_formation
+                            || (lap.current_lap_num <= 1 && lap.lap_distance_m < 0.0)
+                            || (self.starting_grid_position.is_none() && lap.current_lap_num <= 1))
+                    {
+                        self.starting_grid_position = Some(lap.car_position);
+                    }
+                }
 
                 // Detect pit lane entry / exit transitions.
                 if let Some(prev_pit) = self.last_pit_status {

@@ -2216,7 +2216,7 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                                 "id": "save_per_lap_csv",
                                 "label": tr(zh, "Archive Individual Per-Lap CSVs", "归档每一圈的独立 CSV"),
                                 "value": cfg.save_per_lap_csv,
-                                "help": tr(zh, "Also save sessions/<session>/laps/lap_XX.csv for every completed lap.", "同时将每圈明细保存至 sessions/<session>/laps/lap_XX.csv。")
+                                "help": tr(zh, "Off by default to save disk space (does NOT affect AI Engineer, MCP lap queries, or Race Memory). Enable only if you want raw sessions/<session>/laps/lap_XX.csv files for offline plotting.", "默认关闭以节省硬盘空间（完全不影响 AI 工程师、MCP 查圈或赛事记忆）。仅在需要离线逐圈画图复盘时开启保存 sessions/<session>/laps/lap_XX.csv。")
                             }
                         },
                         {
@@ -2499,6 +2499,18 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                 zh,
                 "Automatically appends compact Markdown session summaries (0 LLM cost) and radio/MFD logs into memory.",
                 "在赛段结束或切换时自动生成精简 Markdown 总结（零额外 LLM 消耗），并记录关键电台与 MFD 操作。"
+            )
+        }
+    }));
+    persona_form_fields.push(json!({
+        "toggle": {
+            "id": "race_memory_auto_profile_reflection",
+            "label": tr(zh, "Post-Session Cooldown Radio & AI Memory Bank (driver_profile.md)", "完赛后冷却圈语音点评 & AI 自动维护记忆库（driver_profile.md）"),
+            "value": cfg.race_memory_auto_profile_reflection,
+            "help": tr(
+                zh,
+                "After each completed session (>= 1 lap), the AI Engineer delivers a brief cooldown-lap radio reaction based on start-to-finish position change and consolidates driver_profile.md while preserving your manual notes.",
+                "每节有效比赛（≥1 圈）结束后，AI 工程师会根据起跑与完赛位次差距播报简短的冷却圈语音点评，同时自动去重整理 driver_profile.md 长期记忆库（永久保留你的手写备忘）。"
             )
         }
     }));
@@ -3839,6 +3851,9 @@ fn apply_persona_memory_settings_submit(
     }
     if let Some(b) = values["race_memory_auto_capture"].as_bool() {
         guard.config.race_memory_auto_capture = b;
+    }
+    if let Some(b) = values["race_memory_auto_profile_reflection"].as_bool() {
+        guard.config.race_memory_auto_profile_reflection = b;
     }
 
     guard.config.sanitize();

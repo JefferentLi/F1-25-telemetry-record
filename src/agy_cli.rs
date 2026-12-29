@@ -437,6 +437,16 @@ fn run_worker_loop(rx: mpsc::Receiver<AgyWorkerMsg>, turn_timeout: Duration) {
             } => {
                 let desired_spec = AgyLaunchSpec::from_config(&cfg);
                 let provider = desired_spec.provider;
+                let is_post_session_debrief = source == "post_session:debrief";
+                let profile_ctx_before = if is_post_session_debrief {
+                    let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let export_root = cfg.effective_export_dir(&guard.data_dir);
+                    let pid = cfg.effective_persona_id().to_string();
+                    let stamp = crate::memory::driver_profile_file_stamp(&export_root, &pid);
+                    Some((export_root, pid, cfg.engineer_language == "en", stamp))
+                } else {
+                    None
+                };
 
                 let turn_outcome = if provider == CliProvider::Antigravity {
                     headless_spec = None;
@@ -569,20 +579,59 @@ fn run_worker_loop(rx: mpsc::Receiver<AgyWorkerMsg>, turn_timeout: Duration) {
                             replied
                         };
 
+                        // Fallback for post-session debrief: if the CLI didn't invoke
+                        // `race_memory(action="update_profile")` directly, persist any Markdown/JSON
+                        // returned in `turn.response_text` into `driver_profile.md`.
+                        let mut fallback_spoken_override: Option<String> = None;
+                        if let Some((export_root, pid, is_en, stamp_before)) = profile_ctx_before {
+                            let stamp_after =
+                                crate::memory::driver_profile_file_stamp(&export_root, &pid);
+                            if stamp_after == stamp_before
+                                && !turn.response_text.trim().is_empty()
+                                && let Ok(parsed) =
+                                    crate::llm_client::parse_post_session_reflection_json(
+                                        &turn.response_text,
+                                    )
+                            {
+                                if !parsed.memory_bank_markdown.trim().is_empty() {
+                                    let _ = crate::memory::update_driver_profile_ai_section(
+                                        &export_root,
+                                        &pid,
+                                        &parsed.memory_bank_markdown,
+                                        is_en,
+                                    );
+                                    let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.bump_ui_version();
+                                }
+                                if !parsed.radio_reply.trim().is_empty() {
+                                    fallback_spoken_override = Some(parsed.radio_reply);
+                                }
+                            }
+                        }
+
                         // Fallback: if the CLI agent replied in text without calling `reply_to_radio`,
                         // deliver its concise reply to F1 25 team radio automatically!
-                        if !already_replied && !turn.response_text.trim().is_empty() {
-                            let concise = sanitize_for_tts(&turn.response_text, 260);
-                            let _ = submit_external_radio_reply(
-                                &state,
-                                Some(&request_id),
-                                provider.responder_tag(),
-                                concise,
-                                Some(turn.response_text),
-                                None,
-                                None,
-                                Vec::new(),
-                            );
+                        if !already_replied {
+                            let spoken_src = fallback_spoken_override
+                                .as_deref()
+                                .unwrap_or(turn.response_text.as_str());
+                            if !spoken_src.trim().is_empty()
+                                && !(is_post_session_debrief
+                                    && fallback_spoken_override.is_none()
+                                    && spoken_src.contains("## "))
+                            {
+                                let concise = sanitize_for_tts(spoken_src, 260);
+                                let _ = submit_external_radio_reply(
+                                    &state,
+                                    Some(&request_id),
+                                    provider.responder_tag(),
+                                    concise,
+                                    Some(turn.response_text),
+                                    None,
+                                    None,
+                                    Vec::new(),
+                                );
+                            }
                         }
                     }
                     Err(err) => {
