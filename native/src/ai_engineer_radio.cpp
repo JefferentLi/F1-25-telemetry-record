@@ -112,6 +112,8 @@ int64_t g_inflight_posted_ms = 0;
 
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_voice_armed{false};
+std::atomic<bool> g_voice_window_open{false};
+std::atomic<bool> g_early_heard_sent{false};
 std::atomic<uint16_t> g_api_port{DEFAULT_API_PORT};
 std::atomic<int32_t> g_last_player_car_idx{-1};
 std::atomic<bool> g_ui_mute_stock_engineer{false};
@@ -951,7 +953,18 @@ void on_game_frame(double, void *)
 void on_voice_listen(void *, int on)
 {
     // Must return immediately on the game's thread.
-    enqueue_task(WorkerTask{on ? WorkerTask::Kind::ListenStart : WorkerTask::Kind::ListenStop, "voice", {}});
+    if (on != 0) {
+        g_voice_window_open.store(true, std::memory_order_release);
+        g_early_heard_sent.store(false, std::memory_order_release);
+        enqueue_task(WorkerTask{WorkerTask::Kind::ListenStart, "voice", {}});
+    } else {
+        g_voice_window_open.store(false, std::memory_order_release);
+        if (g_early_heard_sent.exchange(false, std::memory_order_acq_rel)) {
+            // VAD auto-stop already finished recording and delivered vc::heard(...).
+            return;
+        }
+        enqueue_task(WorkerTask{WorkerTask::Kind::ListenStop, "voice", {}});
+    }
 }
 
 void process_task(const WorkerTask &task)
@@ -1013,6 +1026,29 @@ void poll_outbound_radio()
     auto val = swofty::json::parse(resp.body, &err);
     if (!err.ok() || !val.is_object())
         return;
+
+    // Early VAD end-of-speech delivery: immediately close F1 25's 10s voice window via vc::heard().
+    const auto &early = val["early_voice_heard"];
+    if (early.is_object() && g_voice_window_open.load(std::memory_order_acquire) &&
+        !g_early_heard_sent.exchange(true, std::memory_order_acq_rel)) {
+        bool handled_directly = early["handled_directly"].as_bool(false);
+        std::string_view heard = early["heard_text"].as_string("");
+        if (handled_directly) {
+            vc::Result hr = vc::heard("AI Radio Audio", 1.0f);
+            if (hr != vc::Result::ok) {
+                swofty::log("[ai-engineer] early voice::heard(audio ack) failed (%s)", vc::name(hr));
+            }
+        } else {
+            vc::Result hr = vc::heard(heard, heard.empty() ? 0.0f : 1.0f);
+            if (hr != vc::Result::ok) {
+                swofty::log("[ai-engineer] early voice::heard failed (%s): %.*s", vc::name(hr),
+                            static_cast<int>(heard.size()), heard.data());
+            }
+            if (!heard.empty() && !vc::live()) {
+                enqueue_task({WorkerTask::Kind::AskText, "voice", std::string(heard)});
+            }
+        }
+    }
 
     if (!val["has_item"].as_bool(false))
         return;
@@ -1177,7 +1213,10 @@ void poll_worker_loop()
             last_hb = now;
             send_heartbeat();
         }
-        if (now - last_poll >= std::chrono::milliseconds(300)) {
+        auto poll_interval = g_voice_window_open.load(std::memory_order_acquire)
+                                 ? std::chrono::milliseconds(100)
+                                 : std::chrono::milliseconds(300);
+        if (now - last_poll >= poll_interval) {
             last_poll = now;
             poll_outbound_radio();
         }

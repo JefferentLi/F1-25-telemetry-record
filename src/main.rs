@@ -8,6 +8,7 @@ use f1_ai_engineer::config::AddonConfig;
 use f1_ai_engineer::exporter::write_mcp_config_example;
 use f1_ai_engineer::http_server::HttpMcpServer;
 use f1_ai_engineer::mcp::run_stdio_mcp_bridge;
+use f1_ai_engineer::ptt_input::PttWorker;
 use f1_ai_engineer::state::AppState;
 use f1_ai_engineer::swofty_ui::{UiController, build_profile_summary, handle_cli_command};
 use f1_ai_engineer::udp_listener::UdpWorker;
@@ -72,6 +73,7 @@ fn run_swofty_launcher_plugin() {
     let mut state: Option<Arc<Mutex<AppState>>> = None;
     let mut udp_worker: Option<UdpWorker> = None;
     let mut http_server: Option<HttpMcpServer> = None;
+    let mut ptt_worker: Option<PttWorker> = None;
     let mut ui = UiController::default();
 
     while let Some(Ok(line)) = host.lines.next() {
@@ -103,8 +105,12 @@ fn run_swofty_launcher_plugin() {
                 if let Some(prev) = http_server.take() {
                     prev.shutdown();
                 }
+                if let Some(prev) = ptt_worker.take() {
+                    prev.shutdown();
+                }
                 udp_worker = Some(UdpWorker::start(Arc::clone(&app_state)));
                 http_server = Some(HttpMcpServer::start(Arc::clone(&app_state)));
+                ptt_worker = Some(PttWorker::start(Arc::clone(&app_state)));
                 #[cfg(windows)]
                 {
                     let voice_state = Arc::clone(&app_state);
@@ -168,6 +174,9 @@ fn run_swofty_launcher_plugin() {
     }
 
     // Graceful shutdown when Swofty Launcher closes stdin.
+    if let Some(w) = ptt_worker.take() {
+        w.shutdown();
+    }
     if let Some(w) = udp_worker.take() {
         w.shutdown();
     }

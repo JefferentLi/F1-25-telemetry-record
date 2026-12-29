@@ -290,6 +290,13 @@ pub struct RadioHub {
     pub last_mic_status: Option<String>,
     pub last_stt_error: Option<String>,
     pub mic_listening: bool,
+    /// Early VAD end-of-speech result `(heard_text, handled_directly)` waiting to be delivered to the DLL
+    /// via `/api/v1/radio/outbound` so F1 25 closes its 10-second listening window immediately.
+    pub pending_early_voice_heard: Option<(String, bool)>,
+    /// True while the user is inside the 5-second interactive PTT button binding window.
+    pub ptt_bind_capturing: bool,
+    /// Human-readable status shown in Settings during/after interactive PTT button binding.
+    pub ptt_bind_status: Option<String>,
     sse_subscribers: Vec<Sender<String>>,
     next_seq: u64,
 }

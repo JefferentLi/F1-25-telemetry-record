@@ -7,6 +7,7 @@ pub mod llm_client;
 pub mod mcp;
 pub mod memory;
 pub mod protocol;
+pub mod ptt_input;
 pub mod radio_hub;
 pub mod radio_service;
 pub mod state;

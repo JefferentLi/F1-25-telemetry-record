@@ -207,6 +207,48 @@ impl SttProvider {
     }
 }
 
+/// How driver voice input is triggered and terminated in-game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTriggerMode {
+    /// Dedicated Push-to-Talk button (Keyboard / Mouse side button / XInput gamepad / Steering Wheel):
+    /// hold to speak, release to send immediately (bypasses F1 25's 10s voice panel).
+    PushToTalk,
+    /// F1 25 built-in Talk / MFD voice button with live end-of-speech silence detection (VAD)
+    /// that stops recording automatically ~0.9s after you finish speaking and closes the 10s window early.
+    #[default]
+    GameTalkVad,
+    /// Classic F1 25 built-in Talk / MFD voice window (waits for the game's full listening window / manual close).
+    GameTalkClassic,
+}
+
+impl VoiceTriggerMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PushToTalk => "push_to_talk",
+            Self::GameTalkVad => "game_talk_vad",
+            Self::GameTalkClassic => "game_talk_classic",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s {
+            "push_to_talk" => Some(Self::PushToTalk),
+            "game_talk_vad" => Some(Self::GameTalkVad),
+            "game_talk_classic" => Some(Self::GameTalkClassic),
+            _ => None,
+        }
+    }
+
+    pub fn uses_vad(&self) -> bool {
+        matches!(self, Self::GameTalkVad | Self::PushToTalk)
+    }
+
+    pub fn uses_ptt(&self) -> bool {
+        matches!(self, Self::PushToTalk)
+    }
+}
+
 /// Text-to-Speech provider used to play AI Engineer replies back over F1 25 team radio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -380,6 +422,13 @@ pub struct AddonConfig {
     pub stt_model: String,
     /// Optional local `whisper-cli.exe` path & model path separated by `|` (`whisper-cli.exe|ggml-small.bin`).
     pub whisper_cli_cmd: String,
+    /// How driver voice input is triggered/ended (`game_talk_vad`, `push_to_talk`, or `game_talk_classic`).
+    pub voice_trigger_mode: VoiceTriggerMode,
+    /// Push-to-Talk key / mouse side button / XInput gamepad / steering wheel button binding
+    /// (e.g. `vk:0x56`, `vk:0x05`, `xinput:0:0x0100`, `joy:0:btn:4`).
+    pub voice_ptt_binding: String,
+    /// End-of-speech silence duration in milliseconds for `game_talk_vad` (`400..=3000`, default `900`).
+    pub voice_vad_silence_ms: u16,
 
     /// Text-to-Speech backend for playing AI replies back over F1 25 team radio.
     pub tts_provider: TtsProvider,
@@ -484,6 +533,9 @@ impl Default for AddonConfig {
             stt_api_key: String::new(),
             stt_model: "FunAudioLLM/SenseVoiceSmall".to_string(),
             whisper_cli_cmd: String::new(),
+            voice_trigger_mode: VoiceTriggerMode::GameTalkVad,
+            voice_ptt_binding: String::new(),
+            voice_vad_silence_ms: 900,
 
             tts_provider: TtsProvider::WindowsSapi,
             tts_rate: 1,
@@ -597,6 +649,8 @@ impl AddonConfig {
         self.stt_api_key = self.stt_api_key.trim().to_string();
         self.stt_model = self.stt_model.trim().to_string();
         self.whisper_cli_cmd = self.whisper_cli_cmd.trim().to_string();
+        self.voice_ptt_binding = self.voice_ptt_binding.trim().chars().take(64).collect();
+        self.voice_vad_silence_ms = self.voice_vad_silence_ms.clamp(400, 3000);
         self.tts_rate = self.tts_rate.clamp(-5, 6);
         self.tts_volume_pct = self.tts_volume_pct.clamp(20, 400);
         self.tts_local_voice = self.tts_local_voice.trim().chars().take(160).collect();

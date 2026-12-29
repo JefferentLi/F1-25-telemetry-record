@@ -278,31 +278,118 @@ pub fn sanitize_stt_transcript(raw: &str) -> String {
     joined[..end].trim_end().to_string()
 }
 
-/// Start capturing microphone audio when F1 25 opens its voice listening window.
+/// Real-time end-of-speech Voice Activity Detector (VAD) run on live 16 kHz / 16-bit mono PCM chunks
+/// during `VoiceTriggerMode::GameTalkVad`. Once the driver speaks for at least `MIN_SPEECH_MS` and then
+/// pauses quietly for `silence_limit_ms`, `observe_chunk` returns `true` so capture finishes early
+/// instead of waiting for F1 25's 10-second timeout.
+#[derive(Debug, Clone)]
+pub struct LiveVadState {
+    silence_limit_ms: u32,
+    total_ms: u32,
+    speech_ms: u32,
+    trailing_silence_ms: u32,
+    speech_detected: bool,
+    triggered: bool,
+}
+
+impl LiveVadState {
+    const SPEECH_RMS_THRESHOLD: u16 = 260;
+    const SPEECH_PEAK_THRESHOLD: u16 = 1_300;
+    const QUIET_RMS_THRESHOLD: u16 = 190;
+    const QUIET_PEAK_THRESHOLD: u16 = 950;
+    const MIN_SPEECH_MS: u32 = 160;
+    const MIN_TOTAL_MS: u32 = 550;
+
+    pub fn new(silence_limit_ms: u16) -> Self {
+        Self {
+            silence_limit_ms: u32::from(silence_limit_ms.clamp(400, 3000)),
+            total_ms: 0,
+            speech_ms: 0,
+            trailing_silence_ms: 0,
+            speech_detected: false,
+            triggered: false,
+        }
+    }
+
+    pub fn speech_detected(&self) -> bool {
+        self.speech_detected
+    }
+
+    pub fn triggered(&self) -> bool {
+        self.triggered
+    }
+
+    /// Observe one raw 16-bit PCM chunk of `chunk_ms` duration.
+    /// Returns `true` on the chunk that completes end-of-speech detection.
+    pub fn observe_chunk(&mut self, pcm_chunk: &[u8], chunk_ms: u32) -> bool {
+        if self.triggered || pcm_chunk.len() < 2 || chunk_ms == 0 {
+            return false;
+        }
+        self.total_ms = self.total_ms.saturating_add(chunk_ms);
+        let (peak, rms) = compute_pcm16_energy(pcm_chunk);
+        let is_loud = rms >= Self::SPEECH_RMS_THRESHOLD || peak >= Self::SPEECH_PEAK_THRESHOLD;
+        let is_quiet = rms < Self::QUIET_RMS_THRESHOLD && peak < Self::QUIET_PEAK_THRESHOLD;
+
+        if is_loud {
+            self.speech_ms = self.speech_ms.saturating_add(chunk_ms);
+            if self.speech_ms >= Self::MIN_SPEECH_MS {
+                self.speech_detected = true;
+            }
+            self.trailing_silence_ms = 0;
+        } else if self.speech_detected {
+            if is_quiet {
+                self.trailing_silence_ms = self.trailing_silence_ms.saturating_add(chunk_ms);
+                if self.trailing_silence_ms >= self.silence_limit_ms
+                    && self.total_ms >= Self::MIN_TOTAL_MS
+                {
+                    self.triggered = true;
+                    return true;
+                }
+            } else {
+                // Mid-energy tail syllable — slow down silence accumulation instead of cutting off.
+                self.trailing_silence_ms = 0;
+            }
+        }
+        false
+    }
+}
+
+/// Callback invoked on a detached thread if `LiveVadState` ends microphone capture early.
+pub type VadAutoStopCallback = Box<dyn FnOnce(Result<u64, String>) + Send + 'static>;
+
+/// Start capturing microphone audio when F1 25 opens its voice listening window (or PTT hold begins).
 pub fn start_mic_recording(cache_dir: &Path) -> Result<(), String> {
+    start_mic_recording_with_vad(cache_dir, None, None)
+}
+
+/// Start capturing microphone audio with optional real-time VAD end-of-speech auto-stop.
+/// When `vad_silence_ms` and `on_vad_stop` are supplied, the capture thread automatically writes
+/// `<cache_dir>/voice_capture.wav` and invokes `on_vad_stop(Ok(duration_ms))` as soon as the driver
+/// finishes speaking and pauses for `vad_silence_ms` ms.
+pub fn start_mic_recording_with_vad(
+    cache_dir: &Path,
+    vad_silence_ms: Option<u16>,
+    on_vad_stop: Option<VadAutoStopCallback>,
+) -> Result<(), String> {
     std::fs::create_dir_all(cache_dir).map_err(|e| format!("failed to create cache dir: {e}"))?;
     #[cfg(windows)]
     {
-        win_audio::wavein_start_recording()
+        let wav_path = cache_dir.join("voice_capture.wav");
+        win_audio::wavein_start_recording(wav_path, vad_silence_ms, on_vad_stop)
     }
     #[cfg(not(windows))]
     {
-        let _ = cache_dir;
+        let _ = (cache_dir, vad_silence_ms, on_vad_stop);
         Ok(())
     }
 }
 
-/// Stop capturing microphone audio and return the raw 16 kHz PCM WAV + energy metrics
-/// (used by `SttProvider::NativeMultimodalAudio` to skip STT and send audio directly to the LLM).
-pub fn stop_mic_capture_wav(cache_dir: &Path) -> Result<MicAudioClip, String> {
-    let wav_path = cache_dir.join("voice_capture.wav");
-    #[cfg(windows)]
-    let _info = win_audio::wavein_stop_and_save(&wav_path)?;
-
+/// Load a previously saved `voice_capture.wav` into `MicAudioClip` with energy metrics.
+pub fn load_captured_wav_clip(wav_path: &Path) -> Result<MicAudioClip, String> {
     if !wav_path.exists() {
         return Err("No captured microphone WAV file found.".to_string());
     }
-    let wav_bytes = std::fs::read(&wav_path)
+    let wav_bytes = std::fs::read(wav_path)
         .map_err(|e| format!("failed to read {}: {e}", wav_path.display()))?;
     if wav_bytes.len() <= 44 {
         return Err("Captured WAV clip is empty (<= 44 bytes).".to_string());
@@ -331,6 +418,75 @@ pub fn stop_mic_capture_wav(cache_dir: &Path) -> Result<MicAudioClip, String> {
     })
 }
 
+/// Stop capturing microphone audio and return the raw 16 kHz PCM WAV + energy metrics
+/// (used by `SttProvider::NativeMultimodalAudio` to skip STT and send audio directly to the LLM).
+pub fn stop_mic_capture_wav(cache_dir: &Path) -> Result<MicAudioClip, String> {
+    let wav_path = cache_dir.join("voice_capture.wav");
+    #[cfg(windows)]
+    let _info = win_audio::wavein_stop_and_save(&wav_path)?;
+    load_captured_wav_clip(&wav_path)
+}
+
+/// Transcribe an already-saved `voice_capture.wav` (used by real-time VAD auto-stop).
+pub fn transcribe_saved_wav_detailed(
+    config: &AddonConfig,
+    wav_path: &Path,
+) -> Result<MicTranscribeResult, String> {
+    if config.stt_provider == SttProvider::NativeMultimodalAudio {
+        let clip = load_captured_wav_clip(wav_path)?;
+        return Ok(MicTranscribeResult {
+            heard_text: if clip.is_speech_like {
+                "[Audio captured for native multimodal API]".to_string()
+            } else {
+                String::new()
+            },
+            capture_summary: clip.capture_summary,
+        });
+    }
+
+    if !wav_path.exists() {
+        return Ok(MicTranscribeResult {
+            heard_text: String::new(),
+            capture_summary: format!("no capture wav · {}", config.stt_provider.as_str()),
+        });
+    }
+    let wav_bytes = std::fs::read(wav_path)
+        .map_err(|e| format!("failed to read {}: {e}", wav_path.display()))?;
+    let pcm = if wav_bytes.len() > 44 {
+        &wav_bytes[44..]
+    } else {
+        &[]
+    };
+    let (peak_abs, _) = compute_pcm16_energy(pcm);
+    let duration_ms = ((pcm.len() as u64) * 1000) / 32_000;
+    let secs = duration_ms as f64 / 1000.0;
+    let peak_pct = ((u32::from(peak_abs) * 100) / 32767).min(100);
+    let capture_summary = if peak_abs == 0 {
+        format!(
+            "{secs:.1}s · silent (peak 0% — check Windows mic privacy/default input) · {}",
+            config.stt_provider.as_str()
+        )
+    } else {
+        format!(
+            "{secs:.1}s · peak {peak_pct}% · {}",
+            config.stt_provider.as_str()
+        )
+    };
+
+    let raw = match config.stt_provider {
+        SttProvider::OpenaiCompatible => transcribe_openai_compatible(config, wav_path),
+        SttProvider::WhisperCli => transcribe_whisper_cli(config, wav_path),
+        SttProvider::WindowsNative => transcribe_windows_native(config, wav_path),
+        SttProvider::NativeMultimodalAudio => unreachable!(),
+    }
+    .map_err(|err| format!("{err} [mic: {capture_summary}]"))?;
+    let heard_text = sanitize_stt_transcript(&raw);
+    Ok(MicTranscribeResult {
+        heard_text,
+        capture_summary,
+    })
+}
+
 /// Stop capturing microphone audio and transcribe it according to `config.stt_provider`.
 pub fn stop_mic_and_transcribe(config: &AddonConfig, cache_dir: &Path) -> Result<String, String> {
     stop_mic_and_transcribe_detailed(config, cache_dir).map(|res| res.heard_text)
@@ -355,52 +511,8 @@ pub fn stop_mic_and_transcribe_detailed(
 
     let wav_path = cache_dir.join("voice_capture.wav");
     #[cfg(windows)]
-    let capture_summary = {
-        let info = win_audio::wavein_stop_and_save(&wav_path)?;
-        let secs = info.duration_ms as f64 / 1000.0;
-        let peak_pct = ((u32::from(info.peak_abs) * 100) / 32767).min(100);
-        if info.peak_abs == 0 {
-            format!(
-                "{secs:.1}s · silent (peak 0% — check Windows mic privacy/default input) · {}",
-                config.stt_provider.as_str()
-            )
-        } else {
-            format!(
-                "{secs:.1}s · peak {peak_pct}% · {}",
-                config.stt_provider.as_str()
-            )
-        }
-    };
-    #[cfg(not(windows))]
-    let capture_summary = {
-        if !wav_path.exists() {
-            return Ok(MicTranscribeResult {
-                heard_text: String::new(),
-                capture_summary: format!("no capture wav · {}", config.stt_provider.as_str()),
-            });
-        }
-        format!("wav ready · {}", config.stt_provider.as_str())
-    };
-
-    if !wav_path.exists() {
-        return Ok(MicTranscribeResult {
-            heard_text: String::new(),
-            capture_summary,
-        });
-    }
-
-    let raw = match config.stt_provider {
-        SttProvider::OpenaiCompatible => transcribe_openai_compatible(config, &wav_path),
-        SttProvider::WhisperCli => transcribe_whisper_cli(config, &wav_path),
-        SttProvider::WindowsNative => transcribe_windows_native(config, &wav_path),
-        SttProvider::NativeMultimodalAudio => unreachable!(),
-    }
-    .map_err(|err| format!("{err} [mic: {capture_summary}]"))?;
-    let heard_text = sanitize_stt_transcript(&raw);
-    Ok(MicTranscribeResult {
-        heard_text,
-        capture_summary,
-    })
+    let _info = win_audio::wavein_stop_and_save(&wav_path)?;
+    transcribe_saved_wav_detailed(config, &wav_path)
 }
 
 /// Synthesize a 16-bit PCM WAV clip for `swofty::radio::post`.
@@ -830,11 +942,15 @@ mod win_audio {
 
     pub struct MicCaptureInfo {
         pub duration_ms: u64,
+        #[allow(dead_code)]
         pub peak_abs: u16,
     }
 
     enum AudioCmd {
         Start {
+            wav_path: PathBuf,
+            vad_silence_ms: Option<u16>,
+            on_vad_stop: Option<super::VadAutoStopCallback>,
             reply: mpsc::Sender<Result<(), String>>,
         },
         StopAndSave {
@@ -854,6 +970,12 @@ mod win_audio {
         }
     }
 
+    struct ActiveVad {
+        state: super::LiveVadState,
+        wav_path: PathBuf,
+        on_stop: Option<super::VadAutoStopCallback>,
+    }
+
     struct CaptureSession {
         hwi: usize,
         buffers: Box<[[u8; BUF_BYTES]]>,
@@ -861,10 +983,15 @@ mod win_audio {
         prepared: [bool; BUF_COUNT],
         next_idx: usize,
         pcm: Vec<u8>,
+        vad: Option<ActiveVad>,
     }
 
     impl CaptureSession {
-        fn start() -> Result<Self, String> {
+        fn start(
+            wav_path: PathBuf,
+            vad_silence_ms: Option<u16>,
+            on_vad_stop: Option<super::VadAutoStopCallback>,
+        ) -> Result<Self, String> {
             let num_devs = unsafe { waveInGetNumDevs() };
             if num_devs == 0 {
                 return Err(
@@ -909,6 +1036,15 @@ mod win_audio {
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
 
+            let vad = match (vad_silence_ms, on_vad_stop) {
+                (Some(ms), Some(cb)) => Some(ActiveVad {
+                    state: super::LiveVadState::new(ms),
+                    wav_path,
+                    on_stop: Some(cb),
+                }),
+                _ => None,
+            };
+
             let mut session = Self {
                 hwi,
                 buffers,
@@ -916,6 +1052,7 @@ mod win_audio {
                 prepared: [false; BUF_COUNT],
                 next_idx: 0,
                 pcm: Vec::with_capacity(BYTES_PER_SEC * 4),
+                vad,
             };
 
             let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
@@ -945,8 +1082,10 @@ mod win_audio {
             Ok(session)
         }
 
-        fn drain_ready(&mut self) {
+        /// Drain completed WinMM ring buffers and return `true` if real-time VAD detected end-of-speech.
+        fn drain_ready(&mut self) -> bool {
             let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
+            let mut vad_triggered = false;
             for _ in 0..BUF_COUNT {
                 let idx = self.next_idx;
                 let hdr_ptr: *mut WaveHdr = &mut self.headers[idx];
@@ -959,7 +1098,15 @@ mod win_audio {
                     .min(BUF_BYTES);
                 if recorded > 0 && self.pcm.len() < MAX_PCM_BYTES {
                     let take = recorded.min(MAX_PCM_BYTES - self.pcm.len());
-                    self.pcm.extend_from_slice(&self.buffers[idx][..take]);
+                    let chunk = &self.buffers[idx][..take];
+                    self.pcm.extend_from_slice(chunk);
+                    if let Some(vad) = self.vad.as_mut() {
+                        let chunk_ms =
+                            ((take as u64) * 1000 / (BYTES_PER_SEC as u64)).max(1) as u32;
+                        if vad.state.observe_chunk(chunk, chunk_ms) {
+                            vad_triggered = true;
+                        }
+                    }
                 }
                 unsafe {
                     std::ptr::write_volatile(&mut (*hdr_ptr).dw_bytes_recorded, 0);
@@ -970,10 +1117,11 @@ mod win_audio {
                     break;
                 }
             }
+            vad_triggered
         }
 
         fn finish_and_save(mut self, path: &Path) -> Result<MicCaptureInfo, String> {
-            self.drain_ready();
+            let _ = self.drain_ready();
             unsafe {
                 let _ = waveInStop(self.hwi);
                 let _ = waveInReset(self.hwi);
@@ -1060,7 +1208,20 @@ mod win_audio {
         let mut active: Option<CaptureSession> = None;
         loop {
             let cmd = if let Some(sess) = active.as_mut() {
-                sess.drain_ready();
+                if sess.drain_ready() {
+                    if let Some(mut finished_sess) = active.take()
+                        && let Some(mut vad) = finished_sess.vad.take()
+                        && let Some(cb) = vad.on_stop.take()
+                    {
+                        let save_res = finished_sess
+                            .finish_and_save(&vad.wav_path)
+                            .map(|info| info.duration_ms);
+                        let _ = std::thread::Builder::new()
+                            .name("f1-vad-autostop".to_string())
+                            .spawn(move || cb(save_res));
+                    }
+                    continue;
+                }
                 match rx.recv_timeout(Duration::from_millis(20)) {
                     Ok(c) => c,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -1074,12 +1235,17 @@ mod win_audio {
             };
 
             match cmd {
-                AudioCmd::Start { reply } => {
+                AudioCmd::Start {
+                    wav_path,
+                    vad_silence_ms,
+                    on_vad_stop,
+                    reply,
+                } => {
                     // Close any stale session if a previous Stop notification was missed.
                     if let Some(mut prev) = active.take() {
                         prev.close_now();
                     }
-                    match CaptureSession::start() {
+                    match CaptureSession::start(wav_path, vad_silence_ms, on_vad_stop) {
                         Ok(sess) => {
                             active = Some(sess);
                             let _ = reply.send(Ok(()));
@@ -1105,10 +1271,19 @@ mod win_audio {
         }
     }
 
-    pub fn wavein_start_recording() -> Result<(), String> {
+    pub fn wavein_start_recording(
+        wav_path: PathBuf,
+        vad_silence_ms: Option<u16>,
+        on_vad_stop: Option<super::VadAutoStopCallback>,
+    ) -> Result<(), String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         worker_tx()
-            .send(AudioCmd::Start { reply: reply_tx })
+            .send(AudioCmd::Start {
+                wav_path,
+                vad_silence_ms,
+                on_vad_stop,
+                reply: reply_tx,
+            })
             .map_err(|_| "Mic capture worker thread is not running.".to_string())?;
         reply_rx
             .recv_timeout(Duration::from_secs(3))

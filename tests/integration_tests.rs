@@ -7829,3 +7829,200 @@ fn test_post_session_cooldown_radio_memory_bank_and_per_lap_default() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_voice_trigger_modes_ptt_binding_live_vad_and_early_outbound() {
+    use std::sync::{Arc, Mutex};
+
+    use f1_ai_engineer::config::VoiceTriggerMode;
+    use f1_ai_engineer::http_server::HttpMcpServer;
+    use f1_ai_engineer::ptt_input::{PttBinding, format_ptt_binding_label};
+    use f1_ai_engineer::state::AppState;
+    use f1_ai_engineer::swofty_ui::UiController;
+    use f1_ai_engineer::voice_io::LiveVadState;
+
+    // 1. PttBinding parsing, serialization & bilingual labels (Keyboard, Mouse, XInput, Steering Wheel).
+    assert_eq!(PttBinding::parse("V"), Some(PttBinding::VirtualKey(0x56)));
+    assert_eq!(
+        PttBinding::parse("V").unwrap().to_config_string(),
+        "vk:0x56"
+    );
+    assert!(format_ptt_binding_label("vk:0x05", false).contains("Mouse Side 1 (X1)"));
+    assert!(format_ptt_binding_label("vk:0x05", true).contains("鼠标侧键 1 (X1)"));
+    assert!(format_ptt_binding_label("xinput:0:0x0100", false).contains("Gamepad #1 LB"));
+    assert!(format_ptt_binding_label("xinput:0:0x0100", true).contains("Xbox 手柄 #1 LB"));
+    assert!(format_ptt_binding_label("joy:0:btn:4", false).contains("Wheel/Stick #1 Button 5"));
+    assert!(format_ptt_binding_label("joy:0:btn:4", true).contains("方向盘/外设 #1 按键 5"));
+    assert_eq!(PttBinding::parse(""), None);
+    assert_eq!(PttBinding::parse("vk:0x01"), None);
+    assert_eq!(PttBinding::parse("joy:99:btn:0"), None);
+
+    // 2. LiveVadState end-of-speech silence detection state machine.
+    let make_pcm_chunk = |amp: i16, samples: usize| -> Vec<u8> {
+        let mut buf = Vec::with_capacity(samples * 2);
+        for i in 0..samples {
+            let v = if i % 2 == 0 { amp } else { -amp };
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf
+    };
+    let silence_40ms = make_pcm_chunk(20, 640);
+    let speech_40ms = make_pcm_chunk(2400, 640);
+
+    // 2a. Pure silence never triggers.
+    let mut vad_silent = LiveVadState::new(800);
+    for _ in 0..50 {
+        assert!(!vad_silent.observe_chunk(&silence_40ms, 40));
+    }
+    assert!(!vad_silent.speech_detected());
+
+    // 2b. Single 40ms click/bump followed by silence does not false-trigger.
+    let mut vad_click = LiveVadState::new(800);
+    assert!(!vad_click.observe_chunk(&speech_40ms, 40));
+    for _ in 0..30 {
+        assert!(!vad_click.observe_chunk(&silence_40ms, 40));
+    }
+    assert!(!vad_click.speech_detected());
+
+    // 2c. Speech (240ms) -> short 280ms mid-sentence pause -> more speech (160ms) -> 800ms silence -> triggers!
+    let mut vad = LiveVadState::new(800);
+    for _ in 0..6 {
+        assert!(!vad.observe_chunk(&speech_40ms, 40));
+    }
+    assert!(vad.speech_detected());
+    for _ in 0..7 {
+        assert!(!vad.observe_chunk(&silence_40ms, 40));
+    }
+    for _ in 0..4 {
+        assert!(!vad.observe_chunk(&speech_40ms, 40));
+    }
+    let mut fired_on_step = None;
+    for step in 1..=25 {
+        if vad.observe_chunk(&silence_40ms, 40) {
+            fired_on_step = Some(step);
+            break;
+        }
+    }
+    assert_eq!(
+        fired_on_step,
+        Some(20),
+        "800ms / 40ms = 20 quiet chunks should trigger end-of-speech auto-stop"
+    );
+    assert!(vad.triggered());
+
+    // 3. GET /api/v1/radio/outbound delivers pending_early_voice_heard once and pops it cleanly.
+    let root = temp_dir("voice_trigger_modes");
+    let data_dir = root
+        .join("addon-data")
+        .join("tasteroid.ai-engineer-telemetry");
+    let cache_dir = root.join("cache");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let http_port = free_tcp_port();
+    let cfg = AddonConfig {
+        mcp_http_enabled: true,
+        mcp_http_port: http_port,
+        ..AddonConfig::default()
+    };
+    assert_eq!(cfg.voice_trigger_mode, VoiceTriggerMode::GameTalkVad);
+    assert_eq!(cfg.voice_vad_silence_ms, 900);
+    cfg.save(&data_dir).unwrap();
+
+    let state = Arc::new(Mutex::new(AppState::new(data_dir.clone(), cache_dir, cfg)));
+    let server = HttpMcpServer::start(Arc::clone(&state));
+    thread::sleep(Duration::from_millis(80));
+
+    {
+        let mut g = state.lock().unwrap();
+        g.radio_hub.pending_early_voice_heard = Some(("Box this lap".to_string(), false));
+    }
+    let resp1: Value = ureq::get(&format!(
+        "http://127.0.0.1:{http_port}/api/v1/radio/outbound"
+    ))
+    .call()
+    .unwrap()
+    .into_json()
+    .unwrap();
+    assert_eq!(resp1["has_item"], json!(false));
+    assert_eq!(
+        resp1["early_voice_heard"]["heard_text"],
+        json!("Box this lap")
+    );
+    assert_eq!(resp1["early_voice_heard"]["handled_directly"], json!(false));
+
+    let resp2: Value = ureq::get(&format!(
+        "http://127.0.0.1:{http_port}/api/v1/radio/outbound"
+    ))
+    .call()
+    .unwrap()
+    .into_json()
+    .unwrap();
+    assert!(resp2.get("early_voice_heard").is_none());
+    server.shutdown();
+
+    // 4. Settings UI conditional rendering, persistence, bilingual Radio summary, and clear_ptt_key.
+    let mut ui = UiController {
+        active_tab: "settings".to_string(),
+        ..UiController::default()
+    };
+    let settings_vad = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(settings_vad.contains("voice_trigger_mode"));
+    assert!(settings_vad.contains("voice_vad_silence_ms"));
+    assert!(!settings_vad.contains("bind_ptt_key"));
+
+    // Switch to Push-to-Talk with steering wheel button binding
+    ui.handle_event(
+        &state,
+        &json!({
+            "submit": {
+                "form": "ai_voice_settings_form",
+                "values": {
+                    "voice_trigger_mode": "push_to_talk",
+                    "voice_ptt_binding": "joy:0:btn:6"
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let reloaded = AddonConfig::load(&data_dir);
+    assert_eq!(reloaded.voice_trigger_mode, VoiceTriggerMode::PushToTalk);
+    assert_eq!(reloaded.voice_ptt_binding, "joy:0:btn:6");
+
+    let settings_ptt_en = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(settings_ptt_en.contains("bind_ptt_key"));
+    assert!(settings_ptt_en.contains("clear_ptt_key"));
+    assert!(settings_ptt_en.contains("Wheel/Stick #1 Button 7"));
+    assert!(!settings_ptt_en.contains("voice_vad_silence_ms"));
+
+    // Switch launcher language to zh-CN and verify Chinese Radio tab summary
+    std::fs::write(root.join("config.json"), r#"{ "language": "zh-CN" }"#).unwrap();
+    ui.active_tab = "radio".to_string();
+    let radio_ptt_zh = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(radio_ptt_zh.contains("长按松手发送"));
+    assert!(radio_ptt_zh.contains("方向盘/外设 #1 按键 7"));
+
+    // Clear binding button clears persisted binding cleanly
+    ui.handle_event(&state, &json!({ "click": { "id": "clear_ptt_key" } }))
+        .unwrap();
+    assert!(AddonConfig::load(&data_dir).voice_ptt_binding.is_empty());
+
+    // Classic mode hides both PTT and VAD extra fields
+    ui.active_tab = "settings".to_string();
+    ui.handle_event(
+        &state,
+        &json!({
+            "submit": {
+                "form": "ai_voice_settings_form",
+                "values": {
+                    "voice_trigger_mode": "game_talk_classic"
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let settings_classic = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(!settings_classic.contains("bind_ptt_key"));
+    assert!(!settings_classic.contains("voice_vad_silence_ms"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
