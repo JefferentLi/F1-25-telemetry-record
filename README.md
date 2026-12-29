@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  A native <b>Swofty Launcher</b> addon that turns F1 25's 60Hz UDP telemetry into structured AI-ready data, pairs it with a built-in <b>MCP Server, Multi-CLI / API Race Engineer, Persona Cards & Local Race Memory</b>, and delivers 24 kHz voice team radio plus live MFD & pit-stop execution directly inside the game.
+  A native <b>Swofty Launcher</b> addon that turns F1 25's 60Hz UDP telemetry into structured AI-ready data, pairs it with a built-in <b>MCP Server, Multi-CLI / API Race Engineer, Live Setup Diffs, Persona Cards & Living Race Memory</b>, and delivers 24 kHz voice team radio plus full race-lifecycle coaching and live MFD execution directly inside the game.
 </p>
 
 > [!IMPORTANT]
@@ -31,10 +31,10 @@
 
 ---
 
-## Visual Overview (`v0.6.0`)
+## Visual Overview (`v0.6.1`)
 
 <p align="center">
-  <img src="docs/images/feature-showcase-en.jpg" alt="F1 25 AI Engineer Telemetry v0.6.0 Feature Showcase" width="100%" />
+  <img src="docs/images/feature-showcase-en.jpg" alt="F1 25 AI Engineer Telemetry v0.6.1 Feature Showcase" width="100%" />
 </p>
 
 ---
@@ -49,9 +49,9 @@ flowchart LR
   end
 
   subgraph Addon["Swofty Addon (Rust Helper · Auto EN/ZH UI)"]
-    PIPE["Telemetry Pipeline<br/>summary.json & hotlap.csv<br/>6 Auto-Strategy Triggers"]
-    MEM["Persona Cards & Race Memory<br/>(.md Personas · Local Markdown · BM25)"]
-    HUB["Radio Hub & Command Bridge<br/>Live MFD vs. Garage Guardrails"]
+    PIPE["Telemetry Pipeline<br/>summary.json & hotlap.csv<br/>8 Auto-Strategy Triggers"]
+    MEM["Persona Cards & Living Memory<br/>(.md Personas · Memory Bank · BM25)"]
+    HUB["Radio Hub & Command Bridge<br/>Live Setup Diffs · MFD vs. Garage Guardrails"]
     MCP["Built-in MCP Server<br/>(HTTP :20779 + --mcp Stdio)<br/>10 Tools · 5 Resources"]
     VOICE["Voice Engine<br/>WinMM Mic · STT / Multimodal<br/>24 kHz SAPI / OneCore / Cloud TTS"]
   end
@@ -78,26 +78,43 @@ flowchart LR
 
 ## Core Features
 
-### 1. Engineer Persona Cards & Per-Persona Local Race Memory (`v0.6.0`)
+### 1. Live Tab Side-by-Side AI Car Setup Diffs (`v0.6.1`)
+- Whenever the AI Engineer proposes car setup changes in conversation, the **Live Tab → Active Car Setup** card renders each field side-by-side as **`Current → Suggested (±delta)`** alongside the engineer's setup notes — no need to scroll back through chat logs.
+- Reads live UDP `PacketCarSetupData` as you drag sliders in F1 25's garage: every matched parameter automatically lights up **`✓ Matched`**, and once all items match, the header status turns green (`All AI Suggestions Matched ✓`). Includes quick **Mark as Applied** and **Dismiss** controls.
+
+### 2. Full Race-Lifecycle Auto-Strategy — 8 Smart Triggers (`v0.4.0` – `v0.6.1`)
+Active only during Races / Sprints (automatically skips pause, spectator, and finished/DNF states; defaults to voice-only advice with `auto_strategy_allow_mfd_actions = false`):
+1. **Pre-Race Briefing (`v0.6.1`, `auto_strategy_on_pre_race`, on by default)**: Fires strictly once per race — on the first frame of the formation lap when enabled, or on the pre-race strategy / starting grid screen before lights out when formation lap is off; safely locked out on mid-session joins.
+2. **Pre-Pit-Window Reminders (`v0.6.1`, `auto_strategy_on_pit_window`, on by default)**: Tracks the game's ideal pit lap live and alerts **1 lap ahead** for pit evaluation (ignoring `±1`-lap jitter; automatically re-arms after `≥2`-lap strategy shifts or multi-stop stints), plus a single final/recovery reminder at the latest window if you stay out past the ideal lap.
+3. **Weather Change & Rain Forecast Lead Alert (`v0.5.3`)**: 3-tier weather state machine (`Dry` / `LightRain` / `HeavyRain`) triggers on real tyre-crossover shifts (ignoring cloud-only flips) and scans forecasts up to `auto_strategy_weather_lead_min` ahead (default `10 min`, configurable `0..=30`) to warn before rain starts or stops.
+4. **Safety Car / VSC**: Dual-channel deduplication + VSC → Full SC escalation.
+5. **Red Flag**: Free tyre change & front-wing repair reminder.
+6. **Car Damage / PU Fault / Blowout**: **5-second trailing debounce** coalesces multi-part crashes into one fresh briefing; immediate alert on engine blowout/seizure; cancelled on flashback/repair.
+7. **Periodic Interval**: Default every 10 laps (30s quiet window after urgent alerts).
+8. **Final N Laps Push / Defend**: Single closing-stint briefing.
+
+### 3. Engineer Persona Cards, Post-Race Cooldown Radio & Living Memory Bank (`v0.6.0` – `v0.6.1`)
 - **Engineer Persona Card Manager (`.md`, up to 8,000 chars)**:
   - Opt-in `persona_cards_enabled` switch (off by default to preserve the classic reply style + single-box prompt workflow, whose custom prompt limit has also been expanded from 600 to **8,000 characters**).
   - Import, switch, hot-reload, edit in your external editor, open dedicated memory folders, and safely delete cards to the Windows Recycle Bin (`SHFileOperationW`). Warm CLI sessions automatically hash-deduplicate persona updates to avoid redundant token usage.
-- **Isolated Local Markdown Race Memory (Pure Rust, Zero Extra Dependencies)**:
-  - Each persona maintains its own isolated human-editable Markdown folder (`driver_profile.md`, `tracks/<track>.md`, `weekends/<date>_<track>.md`) — open and edit directly in Notepad, VS Code, or Obsidian.
-  - **Zero-LLM Session Summaries**: Automatically writes a compact 10–15 line session summary on session end (`SEND`) or transition, and logs key radio exchanges & MFD actions without spending extra tokens.
-  - **On-Demand Bilingual BM25 Recall**: Exposed via the 10th MCP tool **`race_memory`** (plus `f1://memory/index` resource) and OpenAI Function Calling in API mode (up to 2 tool rounds, with automatic silent fallback for gateways that do not support `tools`).
+- **Post-Session Cooldown-Lap Voice Review & Living AI Memory Bank (`v0.6.1`)**:
+  - Automatically tracks grid-to-finish position deltas (e.g., `P12 → P4 (+8)`). After any valid session (`≥1 lap`), a single pass delivers **1–2 sentences of in-character cooldown-lap radio commentary** (praising / debriefing / encouraging based on positions gained or lost) AND **consolidates/deduplicates `driver_profile.md`** across 3 sections (driving habits, setup/strategy preferences, and key memories/promises).
+  - Dual-zone markers (`AI_MEMORY_BANK_START/END`) permanently preserve hand-written driver notes while keeping the compact memory bank in hot context from the very first radio call.
+- **Isolated Local Markdown Race Memory & BM25 Recall (Pure Rust, Zero Extra Dependencies)**:
+  - Per-persona Markdown directories (`driver_profile.md`, `tracks/<track>.md`, `weekends/<date>_<track>.md`) editable directly in Notepad, VS Code, or Obsidian, with zero-LLM 10–15 line session summaries on session end/transition.
+  - **On-Demand Bilingual BM25 Recall & Profile Updates**: Exposed via the 10th MCP tool **`race_memory`** (now including `update_profile`, plus `f1://memory/index` resource) and OpenAI Function Calling in API mode (up to 2 tool rounds, with automatic silent fallback for gateways that do not support `tools`).
 
-### 2. Auto-Follow Bilingual UI (`v0.6.0`)
-- Automatically follows **Swofty Launcher's language setting**: switches all 5 tabs (`Live`, `Laps & Hotlap`, `Radio & AI`, `AI Commands`, `Settings`), status banners, toast notifications, and sidebar summaries between **Simplified Chinese** and **English** in real time without restarting the launcher.
+### 4. Auto-Follow Bilingual UI & Custom Addon Icon (`v0.6.0` – `v0.6.1`)
+- Automatically follows **Swofty Launcher's language setting**: switches all 5 tabs (`Live`, `Laps & Hotlap`, `Radio & AI`, `AI Commands`, `Settings`), status banners, toast notifications, and sidebar summaries between **Simplified Chinese** and **English** in real time without restarting the launcher, complete with a custom `256×256` addon icon (`icon.png`).
 
-### 3. 24 kHz Voice Team Radio, Gain Control & Anti-Collision Queue (`v0.5.2` / `v0.5.4` / `v0.6.0`)
+### 5. 24 kHz Voice Team Radio, Gain Control & Anti-Collision Queue (`v0.5.2` / `v0.5.4` / `v0.6.0`)
 - **24 kHz Local SAPI TTS (`v0.6.0`)**: Upgraded Windows SAPI synthesis from 16 kHz to **`24 kHz` 16-bit mono PCM**, aligning natively with `NaturalVoiceSAPIAdapter` (Edge / Azure natural voices) with zero resampling loss.
 - **Independent Radio Volume / Gain (`v0.5.4`)**: Adjust **Radio Voice Volume (Gain)** from **`20%` to `400%`** in Settings (live on the very next AI line, no restart required). Passes native soft-clipping gain (`rd::Message::gain`) on Swofty Core v2 and uses `tanh` PCM soft-clipping fallback on Core v1.
 - **Anti-Collision Radio Queue + Preempted Retry (`v0.5.2`)**: Tracks stock engineer audio duration (`speech.line` / `speech.line.timed` / `speech.line.end`), waits for stock chatter plus a **450ms cooldown**, and automatically **retries up to 2x** if an urgent game call preempts/drops AI audio mid-sentence.
 - **Optional 1-Click Stock Engineer Mute (`v0.5.2`)**: Toggle **Mute Stock Race Engineer Radio (F1 25)** in Settings or Swofty native options (`speech::mute`, hot-syncs in ~4s without restart, auto-restores on unload).
 - **Native Talk-Key & MFD Quick-Ask**: Hold F1 25's native Talk key to speak in Chinese or English (stock voice commands stay active), or trigger `AI SETUP DIAG` / `AI PIT & WEATHER` / `AI PACE & ERS` from the in-game `AI ENGINEER` MFD page. Includes a dedicated WinMM `waveIn*` mic thread and 1-click **Test Mic & STT (3s)** diagnostic.
 
-### 4. Multi-CLI Agents, API Backends & Native Multimodal Audio (`v0.5.0`)
+### 6. Multi-CLI Agents, API Backends & Native Multimodal Audio (`v0.5.0`)
 | Mode | Supported Backends | Key Capabilities |
 | :--- | :--- | :--- |
 | **CLI Agent** | **Antigravity (`agy`)**, **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, **Gemini CLI (`gemini`)** | Auto-detect binary & fetch models, **1-click Auto-Register MCP & Permissions** (non-destructive merge), silent background runs with live session resume (`--resume` / `codex exec resume`), and post-race handoff command. |
@@ -105,29 +122,20 @@ flowchart LR
 | **MCP Only** | Any MCP Client (IDE, Desktop, Custom) | Exposes **10 MCP Tools**, **5 Resources**, and SSE event stream (`GET /api/v1/events`) over Streamable HTTP (`127.0.0.1:20779/mcp`) or `--mcp` Stdio. |
 | **Both** | CLI / API + External MCP | Run automated voice radio alongside external MCP tooling simultaneously. |
 
-### 5. Live MFD / Pit-Stop Execution vs. Manual Garage Setup (`v0.5.1`)
+### 7. Live MFD / Pit-Stop Execution vs. Manual Garage Setup (`v0.5.1`)
 AI commands are strictly separated so the engineer never falsely claims it edited garage-only car setup sliders in-game:
 
 | Category in `AI Commands` | Execution Behavior | Examples |
 | :--- | :--- | :--- |
 | **LIVE MFD / PIT STOP** | Auto-executed in-game on the main thread / pit queue | Brake bias, on/off-throttle differential, fuel mix, next pit tyre compound (`Wet`/`Inter`/`Soft`/`Medium`/`Hard`), pit front wing (`up`/`down`/`balance`), next pit tyre pressures, `Box this lap`, strategy confirm/keep |
-| **GARAGE SETUP** | Manual adjustment in F1 25 Car Setup screen (explicit reminder above `Mark as Applied`) | Front/rear wings, suspension, ARBs, ride height, camber/toe, brake pressure, engine braking, ballast, fuel load |
+| **GARAGE SETUP** | Manual adjustment in F1 25 Car Setup screen (live side-by-side diffs in `Live` tab + explicit reminder above `Mark as Applied`) | Front/rear wings, suspension, ARBs, ride height, camber/toe, brake pressure, engine braking, ballast, fuel load |
 | **DRIVER WHEEL / ADVISORY** | Driver recommendation only | ERS deployment mode and tactical driving advice |
 
 - **Non-Race Filtering**: Automatically filters race-only `wing:*` pit commands in Practice, Qualifying, and Time Trial to eliminate `voice:'wing:up' -> not active` noise, merges duplicate MFD diffs, and highlights failed/inactive execution logs.
 
-### 6. Auto Race-Strategy Briefings — 6 Smart Triggers (`v0.4.0` – `v0.5.3`)
-Active only during Races / Sprints (automatically skips formation lap, pause, spectator, and finished/DNF states; defaults to voice-only advice with `auto_strategy_allow_mfd_actions = false`):
-1. **Weather Change & Rain Forecast Lead Alert (`v0.5.3`)**: 3-tier weather state machine (`Dry` / `LightRain` / `HeavyRain`) triggers on real tyre-crossover shifts (ignoring cloud-only flips) and scans forecasts up to `auto_strategy_weather_lead_min` ahead (default `10 min`, configurable `0..=30`) to warn before rain starts or stops.
-2. **Safety Car / VSC**: Dual-channel deduplication + VSC → Full SC escalation.
-3. **Red Flag**: Free tyre change & front-wing repair reminder.
-4. **Car Damage / PU Fault / Blowout**: **5-second trailing debounce** coalesces multi-part crashes into one fresh briefing; immediate alert on engine blowout/seizure; cancelled on flashback/repair.
-5. **Periodic Interval**: Default every 10 laps (30s quiet window after urgent alerts).
-6. **Final N Laps Push / Defend**: Single closing-stint briefing.
-
-### 7. Dual-Protocol 60Hz Telemetry Pipeline (`summary.json` & `hotlap.csv`)
+### 8. Dual-Protocol 60Hz Telemetry Pipeline (`summary.json` & `hotlap.csv`)
 - **Full Compatibility**: Seamlessly parses **F1 25 (`2025` format, 22 cars)**, **2026 Season Pack (`2026` format, 24 cars, quantized `int16` G-forces)**, and Swofty custom track names.
-- **Complete Coverage**: Weather forecast, live top-level `live_tyres` & dynamic hot `pressure_psi`, `tyre_sets` (`PacketTyreSetsData`), complete 46B `PacketCarDamageData` & all 6 PU components (`MGU-H`/`ES`/`CE`/`ICE`/`MGU-K`/`TC`), per-lap `fuel_used_kg` & ERS balance, on-demand **P-2..P+2 rival & teammate deltas**, flashback trimming, and configurable sampling (`5 Hz` default / `10 Hz` / `Every 12 m` / `Every 15 m`).
+- **Complete Coverage & Lean Storage**: Weather forecast, live top-level `live_tyres` & dynamic hot `pressure_psi`, `tyre_sets` (`PacketTyreSetsData`), complete 46B `PacketCarDamageData` & all 6 PU components (`MGU-H`/`ES`/`CE`/`ICE`/`MGU-K`/`TC`), per-lap `fuel_used_kg` & ERS balance, on-demand **P-2..P+2 rival & teammate deltas**, flashback trimming, and configurable sampling (`5 Hz` default / `10 Hz` / `Every 12 m` / `Every 15 m`). Since `v0.6.1`, archiving raw per-lap CSV files (`save_per_lap_csv`) defaults to **off** to save disk space without affecting AI hotlap/recent-5-lap summaries, MCP lap queries, or race memory (re-enable anytime in Settings for offline plotting).
 
 ---
 
@@ -150,7 +158,7 @@ Active only during Races / Sprints (automatically skips formation lap, pause, sp
      - Pick your export directory (**Choose Folder…**) and mode (**CLI Agent** / **DeepSeek & OpenAI API** / **MCP Only** / **Both**).
      - **CLI Mode**: Click **Detect CLI & Fetch Models**, then **Auto-Register MCP & Permissions**.
      - **API Mode**: Enter Base URL & API Key, click **Verify API & Fetch Models**, and optionally enable **Native Multimodal Audio Passthrough**.
-     - **Personas & Memory**: Enable **Persona Cards** (`.md`) and **Race Memory** if you want custom engineer personalities with automatic post-session summaries and BM25 recall.
+     - **Personas & Memory**: Enable **Persona Cards** (`.md`) and **Race Memory** for custom engineer personalities, post-race cooldown radio reviews, living `driver_profile.md` consolidation, and BM25 recall.
      - **Voice & Radio**: Select STT/TTS (24 kHz SAPI/OneCore or Cloud), tune **Radio Voice Volume (20%–400%)**, and optionally enable **Mute Stock Race Engineer Radio (F1 25)**.
 
 4. **Test Before Hitting the Track**
@@ -187,6 +195,7 @@ The packaged addon is written to `dist/tasteroid.ai-engineer-telemetry.swoftyadd
 
 | Version | Highlights |
 | :--- | :--- |
+| **[v0.6.1](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.1)** | Side-by-side live `Current → Suggested (±delta)` AI car setup diffs with auto `✓ Matched` indicators in `Live` tab, Pre-Race Briefing & Pre-Pit-Window reminders (8 auto-strategy triggers), Post-Session Cooldown-Lap radio commentary & living `driver_profile.md` memory bank consolidation (with `AI_MEMORY_BANK` isolation & `race_memory.update_profile`), custom `icon.png`, and `save_per_lap_csv` off by default. |
 | **[v0.6.0](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.0)** | Auto-follow bilingual UI (EN/ZH), Engineer Persona Cards (`.md`, up to 8,000 chars), per-persona local Markdown Race Memory with zero-LLM summaries & bilingual BM25 recall (`race_memory` MCP tool + API function calling), and 24 kHz SAPI TTS. |
 | **[v0.5.4](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.5.4)** | Adjustable in-game AI radio volume / gain (`20%`–`400%`) with soft-clipping and instant live effect. |
 | **[v0.5.3](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.5.3)** | Weather change & rain/dry forecast lead-time auto-strategy trigger (`AutoStrategyTrigger::WeatherChange`) + `docs/cli-adapter-guide.md`. |
