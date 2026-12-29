@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.6.1)"
+        description: "Release tag (e.g. v0.6.2)"
         required: true
-        default: "v0.6.1"
+        default: "v0.6.2"
 
 permissions:
   contents: write
@@ -132,28 +132,22 @@ jobs:
           gh release create "$TAG_NAME" \
             tasteroid.ai-engineer-telemetry.swoftyaddon \
             SHA256SUMS.txt \
-            --title "$TAG_NAME — F1 25 AI Engineer Telemetry (Live Setup Diffs, Pre-Race & Pit-Window Alerts, Post-Race Radio & Living Memory Bank)" \
+            --title "$TAG_NAME — F1 25 AI Engineer Telemetry (Switchable Voice Trigger: Push-to-Talk & Live VAD Auto-Send)" \
             --notes "## 安装方式（Windows + Swofty Launcher）
           1. 下载下方附件 \`tasteroid.ai-engineer-telemetry.swoftyaddon\`。
           2. 打开 **Swofty Launcher** → **Addons** 页面安装该文件并在单人离线 Profile 中启用（含游戏内原生电台/MFD DLL，联机请切回原版 Profile）。
-          3. 插件界面自动跟随 **Swofty Launcher 语言设置**（中文/英文免重启实时切换）；在 **设置（Settings）** 页可按需配置 CLI Agent / API、语音识别与 24 kHz 本地 TTS 播报，以及工程师角色卡与赛事记忆。
-          4. 在 F1 25 开启 UDP 遥测（\`127.0.0.1:20777\`，支持 \`2025\` 与 \`2026\` 格式），并开启游戏内语音识别以启用方向盘电台通话键接管。
+          3. 插件界面自动跟随 **Swofty Launcher 语言设置**（中文/英文免重启实时切换）；在 **设置（Settings）** 页可按需配置语音触发模式（长按说话 / 说完自动发 / 原版经典）、CLI Agent / API、语音识别与 24 kHz 本地 TTS 播报，以及工程师角色卡与赛事记忆。
+          4. 在 F1 25 开启 UDP 遥测（\`127.0.0.1:20777\`，支持 \`2025\` 与 \`2026\` 格式）；使用游戏内电台键模式时开启游戏内语音识别，使用独立长按说话（PTT）模式时可直接绑定方向盘/手柄/键盘/鼠标按键无需开启游戏语音识别。
 
-          ## 本次更新（v0.6.1）
-          - **实时遥测页 AI 改车建议逐项对照（Live Tab → 当前车辆调教）**：
-            - 当 AI 工程师在对话中提出车辆调教修改建议时，**实时遥测**页的 **当前车辆调教（Active Car Setup）** 卡片会直接按项展示 \`当前值 → 建议值（±差值）\` 与工程师调教说明，无需再翻聊天记录；
-            - 你在游戏车库中调整拉杆时，卡片读取实时 UDP \`PacketCarSetupData\`，每一项改到位自动亮起 **\`✓ 已匹配\`**，全部匹配后顶部状态自动变绿（\`AI 建议已全部匹配 ✓\`），同时提供 **标记已应用** 与 **忽略建议** 快捷按钮。
-          - **赛前自动策略汇报 & 进站窗口提醒**：
-            - **赛前汇报（\`auto_strategy_on_pre_race\`，默认开启）**：每场正赛严格触发一次——开启暖胎圈时在暖胎圈首帧立即播报，未开暖胎圈时在发车前策略 / 发车格界面（灭灯发车前）立即播报；中途加入正赛自动锁定不误报；
-            - **进站窗口提醒（\`auto_strategy_on_pit_window\`，默认开启）**：实时跟踪游戏策略理想进站圈，在提前 1 圈时提醒进站评估（忽略 ±1 圈微调抖动、策略变动 ≥2 圈或多停进站后自动重整下一停）；若越过理想圈仍未进站，在最晚窗口追加唯一一次最终提醒/补救建议。
-          - **完赛冷却圈语音点评 & AI 长期记忆库自动维护（\`driver_profile.md\`）**：
-            - 自动追踪发车格起跑位次与完赛位次变化（如 \`P12 → P4 (+8)\`）；每节有效比赛（≥1 圈）结束后，单轮自动完成两件事：**口播 1~2 句赛后冷却圈电台点评**（结合人设针对名次进退夸奖/复盘/鼓励）+ **合并去重维护 \`driver_profile.md\` 长期记忆库**（按驾驶习惯、调教策略偏好、重要回忆与约定三板块精炼更新）；
-            - 通过 \`AI_MEMORY_BANK_START/END\` 双区隔离**永久保留车手手写备忘**（兼容旧版文件），精简版记忆库现已直接常驻热记忆上下文，工程师一开口就记得你的习惯与过往约定；MCP \`race_memory\` 工具新增 \`update_profile\` 动作（仍保持 10 个工具）。
-          - **全新插件图标与存储精简**：
-            - 新增 \`256×256\` 自定义插件图标 \`icon.png\` 并刷新 \`swofty.json\` 插件简介；
-            - 将 **「归档每一圈的独立 CSV」**（\`save_per_lap_csv\`）默认值改为关闭，避免每场比赛在硬盘留下数 MB 逐圈原始 CSV（完全不影响 AI 工程师看最快圈/近期 5 圈摘要、MCP 查圈与赛事记忆，有离线画图需求时可随时在设置页重新开启）。
+          ## 本次更新（v0.6.2）
+          - **三档可切换的游戏内语音触发方式（Settings → AI 电台与语音 → 语音触发方式）**：
+            - **原版电台 / MFD 通话键 + 说完自动发送（\`game_talk_vad\`，默认）**：继续使用 F1 25 原版方向盘电台按键，录音阶段新增实时语音活动检测（Live VAD）与可调说完静音判定时长（\`voice_vad_silence_ms\`，默认 \`900 ms\`，支持 \`400–3000 ms\`）；说完停顿后自动停录转写，并通过 DLL \`100 ms\` 高频轮询即时调用游戏内 \`vc::heard(...)\` 提前关闭 10 秒倒计时窗口，告别干等 10 秒，同时完整保留原版 MFD 与语音指令；
+            - **独立长按说话、松手立刻发送（\`push_to_talk\`）**：零额外驱动依赖，原生支持**方向盘/摇杆按键**（WinMM \`joyGetPosEx\`）、**Xbox 手柄按键**（动态加载 XInput）、**键盘按键**及**鼠标侧键（X1/X2）**；设置页内置**一键 5 秒按键录制绑定**与清除按钮，长按即录、松手保留 \`220 ms\` 尾音防吞字后立即转写并直发 AI 工程师（不弹出原版 10 秒面板、也不受 10 秒单次时长限制，含 30 秒卡键保护）；
+            - **原版电台 / MFD 通话键（经典 10 秒，\`game_talk_classic\`）**：保留原有行为，需等游戏 10 秒倒计时结束或再按一次通话键关闭。
+          - **电台总控页状态透出**：**AI 电台**页新增当前 **语音触发模式（Voice Trigger）** 实时状态显示（展示当前模式、已绑定按键或 VAD 静音阈值）。
 
-          ### 近期延续特性（v0.4.0 – v0.6.0）
+          ### 近期延续特性（v0.4.0 – v0.6.1）
+          - **v0.6.1**：实时遥测页 AI 改车建议逐项对照与自动匹配、赛前自动策略汇报（暖胎圈/发车格）与进站窗口提前/最终提醒、完赛冷却圈语音点评与 \`driver_profile.md\` 长期记忆库自动维护、全新 \`256×256\` 插件图标、默认关闭逐圈原始 CSV 归档。
           - **v0.6.0**：插件全 5 页中英双语（自动跟随 Swofty Launcher 语言）、工程师角色卡管理（\`.md\` 8,000 字符 + 默认关闭总开关）、角色专属按需本地赛事记忆（BM25 检索 + MCP/Function Calling）、Windows SAPI 24 kHz 音质升级。
           - **v0.5.0 – v0.5.4**：多 CLI Agent（Antigravity / Claude Code / Codex / Gemini CLI）+ 一键自动注册 MCP、API 原生多模态音频直传、赛道 MFD 与车库手动调校边界清晰化、AI 电台防撞车与一键静音原版工程师、天气/降雨预报自动策略、电台音量增益独立调节（\`20%\`–\`400%\`）。
           - **v0.4.0 – v0.4.5**：Windows WinMM 麦克风重写与测麦、Whisper 静默启动、条件渲染 Settings UI、车损 5 秒防抖、热胎压与备胎集、自动正赛策略播报与实时 MFD 控制。"

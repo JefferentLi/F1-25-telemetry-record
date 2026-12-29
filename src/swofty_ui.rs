@@ -12,7 +12,7 @@ use crate::command_bridge::{
 };
 use crate::config::{
     CliProvider, EngineerMode, EngineerStyle, HotlapSelectionMode, SamplingMode, SttProvider,
-    TtsProvider,
+    TtsProvider, VoiceTriggerMode,
 };
 use crate::exporter::{export_telemetry, write_mcp_config_example};
 use crate::llm_client::verify_llm_api_and_list_models;
@@ -21,6 +21,7 @@ use crate::protocol::types::{
     format_lap_time_ms, fuel_mix_name, safety_car_status_name, session_type_name,
     visual_tyre_compound_name, weather_name,
 };
+use crate::ptt_input::{capture_next_binding, format_ptt_binding_label};
 use crate::radio_hub::RadioRequestStatus;
 use crate::radio_service::submit_radio_question;
 use crate::state::AppState;
@@ -2957,6 +2958,39 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
 
     // Conditional Voice Input (STT) & Radio Playback (TTS) Card.
     let mut voice_blocks: Vec<Value> = Vec::new();
+    if cfg.voice_trigger_mode == VoiceTriggerMode::PushToTalk {
+        let mut ptt_facts = vec![json!({
+            "label": tr(zh, "Active PTT Button", "当前长按说话按键"),
+            "value": format_ptt_binding_label(&cfg.voice_ptt_binding, zh)
+        })];
+        if let Some(status) = guard.radio_hub.ptt_bind_status.as_deref() {
+            ptt_facts.push(json!({
+                "label": tr(zh, "Key Binding Status", "按键录制状态"),
+                "value": status
+            }));
+        }
+        voice_blocks.push(json!({ "facts": ptt_facts }));
+        voice_blocks.push(json!({
+            "buttons": [
+                {
+                    "id": "bind_ptt_key",
+                    "label": if guard.radio_hub.ptt_bind_capturing {
+                        tr(zh, "Listening — Press Any Key / Wheel / Gamepad Button…", "录制中 — 请按任意键盘 / 手柄 / 方向盘按键…")
+                    } else {
+                        tr(zh, "Bind Key / Wheel / Gamepad (5s)", "点击绑定键盘 / 手柄 / 方向盘按键 (5秒)")
+                    },
+                    "icon": "gamepad",
+                    "style": "primary"
+                },
+                {
+                    "id": "clear_ptt_key",
+                    "label": tr(zh, "Clear PTT Binding", "清除绑定"),
+                    "icon": "eraser"
+                }
+            ]
+        }));
+    }
+
     if cfg.tts_provider == TtsProvider::WindowsSapi {
         voice_blocks.push(json!({
             "buttons": [
@@ -2971,6 +3005,82 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
 
     let mut voice_fields: Vec<Value> = vec![json!({
         "select": {
+            "id": "voice_trigger_mode",
+            "label": tr(zh, "In-Game Voice Trigger Mode", "游戏内语音触发方式"),
+            "value": cfg.voice_trigger_mode.as_str(),
+            "options": [
+                {
+                    "value": "game_talk_vad",
+                    "label": tr(
+                        zh,
+                        "F1 25 Talk Key + Auto-Send After Speech (VAD — No 10s Wait)",
+                        "原版电台 / MFD 通话键 + 说完自动发送（VAD 免等 10 秒）"
+                    )
+                },
+                {
+                    "value": "push_to_talk",
+                    "label": tr(
+                        zh,
+                        "Hold-to-Talk, Release-to-Send (Dedicated PTT Key / Wheel / Gamepad)",
+                        "长按说话，松手立刻发送（独立 PTT 键：键盘 / 手柄 / 方向盘）"
+                    )
+                },
+                {
+                    "value": "game_talk_classic",
+                    "label": tr(
+                        zh,
+                        "Classic F1 25 Talk Window (Wait Full 10s / 2nd Press)",
+                        "原版经典模式（等待原版 10 秒倒计时或手动再按关闭）"
+                    )
+                }
+            ],
+            "help": tr(
+                zh,
+                "Choose between F1 25's built-in Talk/MFD button (with automatic end-of-speech cutoff so you never wait 10s) or a dedicated Push-to-Talk button (hold to speak, release to send). Save after switching to show matching options.",
+                "可在「原版通话/MFD 键（说完自动停录，无需苦等 10 秒）」与「独立长按说话、松手即发」之间自由切换；切换后请点保存以显示对应设置。"
+            )
+        }
+    })];
+
+    match cfg.voice_trigger_mode {
+        VoiceTriggerMode::PushToTalk => {
+            voice_fields.push(json!({
+                "text": {
+                    "id": "voice_ptt_binding",
+                    "label": tr(zh, "PTT Binding Code (or use Bind button above)", "长按按键绑定码（推荐直接用上方一键录制）"),
+                    "value": cfg.voice_ptt_binding,
+                    "placeholder": "V / vk:0x05 / xinput:0:0x0100 / joy:0:btn:4",
+                    "help": tr(
+                        zh,
+                        "Hold to record, release (+220ms tail) to transcribe & send immediately with zero 10s popup. Tip: bind a free wheel/gamepad/keyboard button (or unbind F1 25's Voice key to avoid opening the stock MFD menu).",
+                        "按住开始录音、松手（含 220ms 防吞尾音）立刻识别发送，不弹原版 10 秒菜单且不限 10 秒时长。建议绑定未占用的方向盘/手柄/键盘键（或清空游戏原版语音识别键以避免弹出 MFD）。"
+                    )
+                }
+            }));
+        }
+        VoiceTriggerMode::GameTalkVad => {
+            voice_fields.push(json!({
+                "number": {
+                    "id": "voice_vad_silence_ms",
+                    "label": tr(zh, "End-of-Speech Silence Cutoff (VAD)", "说完静音自动发送判定时长 (VAD)"),
+                    "value": cfg.voice_vad_silence_ms,
+                    "min": 400,
+                    "max": 3000,
+                    "step": 100,
+                    "unit": "ms",
+                    "help": tr(
+                        zh,
+                        "After you speak and pause quietly for this long (default 900 ms), recording stops automatically and closes F1 25's 10s panel early while preserving stock MFD/voice commands.",
+                        "当你开口说完并保持静音达到此时长（默认 900 毫秒）后，自动结束录音并提前关闭 F1 25 的 10 秒语音窗口立刻发送，同时完整保留原版 MFD 与语音指令。"
+                    )
+                }
+            }));
+        }
+        VoiceTriggerMode::GameTalkClassic => {}
+    }
+
+    voice_fields.push(json!({
+        "select": {
             "id": "stt_provider",
             "label": tr(zh, "Voice-to-Text (STT) Backend", "语音转文字 (STT) 后端"),
             "value": cfg.stt_provider.as_str(),
@@ -2980,9 +3090,9 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                 { "value": "whisper_cli", "label": stt_provider_label(SttProvider::WhisperCli, zh) },
                 { "value": "native_multimodal_audio", "label": stt_provider_label(SttProvider::NativeMultimodalAudio, zh) }
             ],
-            "help": tr(zh, "Used when you press F1 25's Talk button. Save after switching to show matching backend options.", "按下 F1 25 车队电台说话键时使用。切换后请先保存以显示对应配置项。")
+            "help": tr(zh, "Used for speech recognition in both Game Talk and Push-to-Talk modes. Save after switching to show matching backend options.", "原版通话键与长按 PTT 模式共用此语音转文字后端。切换后请先保存以显示对应配置项。")
         }
-    })];
+    }));
 
     match cfg.stt_provider {
         SttProvider::WindowsNative => {}
@@ -3589,6 +3699,26 @@ fn build_radio_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                 format!("{auto_strat_summary} · Dmg Debounce {}s", cfg.auto_strategy_damage_debounce_s)
             }
         }),
+        json!({
+            "label": tr(zh, "Voice Trigger", "语音触发方式"),
+            "value": match cfg.voice_trigger_mode {
+                VoiceTriggerMode::PushToTalk => if zh {
+                    format!("长按松手发送 (PTT · {})", format_ptt_binding_label(&cfg.voice_ptt_binding, true))
+                } else {
+                    format!("Push-to-Talk ({})", format_ptt_binding_label(&cfg.voice_ptt_binding, false))
+                },
+                VoiceTriggerMode::GameTalkVad => if zh {
+                    format!("原版通话键 + VAD 自动发送（静音 {}ms）", cfg.voice_vad_silence_ms)
+                } else {
+                    format!("F1 25 Talk Key + VAD Auto-Send ({}ms silence)", cfg.voice_vad_silence_ms)
+                },
+                VoiceTriggerMode::GameTalkClassic => tr(
+                    zh,
+                    "F1 25 Talk Key (Classic 10s Window)",
+                    "原版通话键（经典 10 秒窗口）",
+                ).to_string(),
+            }
+        }),
         json!({ "label": "STT / TTS", "value": format!("{} / {}", cfg.stt_provider.as_str(), tts_display) }),
         json!({ "label": tr(zh, "SSE Event Stream (Plan A)", "SSE 事件流 (Plan A)"), "value": sse_url }),
         json!({ "label": tr(zh, "MCP Radio, MFD & Memory Tools", "MCP 电台、MFD 与记忆工具"), "value": "execute_mfd_command · get_radio_requests · reply_to_radio · race_memory" }),
@@ -3993,6 +4123,17 @@ fn apply_ai_voice_settings_submit(
     }
     if let Some(s) = values["llm_api_key"].as_str() {
         cfg.llm_api_key = s.to_string();
+    }
+    if let Some(s) = values["voice_trigger_mode"].as_str()
+        && let Some(m) = VoiceTriggerMode::from_str_opt(s)
+    {
+        cfg.voice_trigger_mode = m;
+    }
+    if let Some(s) = values["voice_ptt_binding"].as_str() {
+        cfg.voice_ptt_binding = s.trim().to_string();
+    }
+    if let Some(ms) = json_as_u64(&values["voice_vad_silence_ms"]) {
+        cfg.voice_vad_silence_ms = ms.clamp(400, 3000) as u16;
     }
     if let Some(s) = values["stt_provider"].as_str()
         && let Some(p) = SttProvider::from_str_opt(s)
@@ -4452,6 +4593,87 @@ fn handle_click(state: &Arc<Mutex<AppState>>, click_id: &str, zh: bool) -> Resul
                 } else {
                     format!("Wrote MCP & Antigravity CLI setup guide to {}", path.display())
                 }
+            }))
+        }
+        "bind_ptt_key" => {
+            let already_capturing = {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.radio_hub.ptt_bind_capturing {
+                    true
+                } else {
+                    guard.radio_hub.ptt_bind_capturing = true;
+                    guard.radio_hub.ptt_bind_status = Some(
+                        tr(
+                            zh,
+                            "Listening for 5s — press any Keyboard key, Mouse side button, Gamepad, or Steering Wheel button (Esc to cancel)…",
+                            "录制中（5 秒内）— 请按下任意键盘按键、鼠标侧键、手柄或方向盘按键（按 Esc 取消）…",
+                        )
+                        .to_string(),
+                    );
+                    guard.bump_ui_version();
+                    false
+                }
+            };
+            if already_capturing {
+                return Ok(json!({
+                    "notice": tr(
+                        zh,
+                        "Already listening for a PTT key/button press.",
+                        "已经在等待按键输入中，请直接按下目标按键。"
+                    )
+                }));
+            }
+            let st_clone = Arc::clone(state);
+            std::thread::Builder::new()
+                .name("f1-ptt-bind-capture".to_string())
+                .spawn(move || {
+                    let res = capture_next_binding(std::time::Duration::from_secs(5));
+                    let mut guard = st_clone.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.radio_hub.ptt_bind_capturing = false;
+                    match res {
+                        Ok(binding) => {
+                            let code = binding.to_config_string();
+                            let label = binding.display_label(zh);
+                            guard.config.voice_ptt_binding = code;
+                            let cfg_save = guard.config.clone();
+                            let data_dir = guard.data_dir.clone();
+                            let _ = cfg_save.save(&data_dir);
+                            guard.radio_hub.ptt_bind_status = Some(if zh {
+                                format!("已绑定：{label}")
+                            } else {
+                                format!("Bound: {label}")
+                            });
+                        }
+                        Err(err) => {
+                            guard.radio_hub.ptt_bind_status = Some(if zh {
+                                format!("未完成绑定：{err}")
+                            } else {
+                                format!("Binding not set: {err}")
+                            });
+                        }
+                    }
+                    guard.bump_ui_version();
+                })
+                .map_err(|e| format!("failed to spawn PTT bind thread: {e}"))?;
+            Ok(json!({
+                "notice": tr(
+                    zh,
+                    "Press any Keyboard key, Mouse side button, Gamepad, or Steering Wheel button within 5 seconds…",
+                    "请在 5 秒内按下任意键盘按键、鼠标侧键、手柄或方向盘按键…"
+                )
+            }))
+        }
+        "clear_ptt_key" => {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.config.voice_ptt_binding.clear();
+            guard.radio_hub.ptt_bind_status =
+                Some(tr(zh, "PTT binding cleared.", "已清除长按说话按键绑定。").to_string());
+            let cfg_save = guard.config.clone();
+            let data_dir = guard.data_dir.clone();
+            cfg_save.save(&data_dir)?;
+            guard.bump_ui_version();
+            Ok(json!({
+                "notice": tr(zh, "Cleared PTT key binding.", "已清除长按说话按键绑定。")
             }))
         }
         "test_mic_stt" => {

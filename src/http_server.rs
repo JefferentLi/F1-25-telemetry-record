@@ -18,7 +18,8 @@ use crate::radio_service::{
 };
 use crate::state::AppState;
 use crate::voice_io::{
-    start_mic_recording, stop_mic_and_transcribe_detailed, stop_mic_capture_wav,
+    load_captured_wav_clip, start_mic_recording_with_vad, stop_mic_and_transcribe_detailed,
+    stop_mic_capture_wav, transcribe_saved_wav_detailed,
 };
 
 const MAX_HTTP_CONNS: usize = 64;
@@ -574,17 +575,139 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>, stop: A
             let (cfg, cache_dir) = {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.radio_hub.mic_listening = listening;
+                if listening {
+                    guard.radio_hub.pending_early_voice_heard = None;
+                }
                 guard.bump_ui_version();
                 (guard.config.clone(), guard.cache_dir.clone())
             };
 
             if listening {
-                let res = start_mic_recording(&cache_dir);
+                let (vad_ms, on_vad_stop) = if cfg.voice_trigger_mode.uses_vad() {
+                    let st_vad = Arc::clone(&state);
+                    let cfg_vad = cfg.clone();
+                    let cache_vad = cache_dir.clone();
+                    let cb: crate::voice_io::VadAutoStopCallback =
+                        Box::new(move |save_res| match save_res {
+                            Ok(_dur_ms) => {
+                                let wav_path = cache_vad.join("voice_capture.wav");
+                                if cfg_vad.stt_provider == SttProvider::NativeMultimodalAudio {
+                                    match load_captured_wav_clip(&wav_path) {
+                                        Ok(clip) if clip.is_speech_like => {
+                                            let summary = clip.capture_summary.clone();
+                                            match submit_radio_audio_question(
+                                                &st_vad,
+                                                "voice",
+                                                clip.wav_bytes,
+                                                summary.clone(),
+                                            ) {
+                                                Ok(_) => {
+                                                    let mut guard = st_vad
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner());
+                                                    guard.radio_hub.mic_listening = false;
+                                                    guard.radio_hub.last_mic_status =
+                                                        Some(format!("{summary} · VAD auto-stop"));
+                                                    guard.radio_hub.last_stt_error = None;
+                                                    guard.radio_hub.pending_early_voice_heard =
+                                                        Some(("AI Radio Audio".to_string(), true));
+                                                    guard.bump_ui_version();
+                                                }
+                                                Err(err) => {
+                                                    let mut guard = st_vad
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner());
+                                                    guard.radio_hub.mic_listening = false;
+                                                    guard.radio_hub.last_stt_error = Some(err);
+                                                    guard.radio_hub.pending_early_voice_heard =
+                                                        Some((String::new(), false));
+                                                    guard.bump_ui_version();
+                                                }
+                                            }
+                                        }
+                                        Ok(clip) => {
+                                            let mut guard =
+                                                st_vad.lock().unwrap_or_else(|e| e.into_inner());
+                                            guard.radio_hub.mic_listening = false;
+                                            guard.radio_hub.last_mic_status =
+                                                Some(clip.capture_summary);
+                                            guard.radio_hub.pending_early_voice_heard =
+                                                Some((String::new(), false));
+                                            guard.bump_ui_version();
+                                        }
+                                        Err(err) => {
+                                            let mut guard =
+                                                st_vad.lock().unwrap_or_else(|e| e.into_inner());
+                                            guard.radio_hub.mic_listening = false;
+                                            guard.radio_hub.last_stt_error = Some(err);
+                                            guard.radio_hub.pending_early_voice_heard =
+                                                Some((String::new(), false));
+                                            guard.bump_ui_version();
+                                        }
+                                    }
+                                } else {
+                                    match transcribe_saved_wav_detailed(&cfg_vad, &wav_path) {
+                                        Ok(res) => {
+                                            let mut guard =
+                                                st_vad.lock().unwrap_or_else(|e| e.into_inner());
+                                            guard.radio_hub.mic_listening = false;
+                                            guard.radio_hub.last_mic_status = Some(format!(
+                                                "{} · VAD auto-stop",
+                                                res.capture_summary
+                                            ));
+                                            guard.radio_hub.last_heard_text =
+                                                Some(res.heard_text.clone());
+                                            guard.radio_hub.last_stt_error =
+                                                if res.heard_text.is_empty() {
+                                                    Some(format!(
+                                                        "STT ({}) returned empty text.",
+                                                        cfg_vad.stt_provider.as_str()
+                                                    ))
+                                                } else {
+                                                    None
+                                                };
+                                            guard.radio_hub.pending_early_voice_heard =
+                                                Some((res.heard_text, false));
+                                            guard.bump_ui_version();
+                                        }
+                                        Err(err) => {
+                                            let mut guard =
+                                                st_vad.lock().unwrap_or_else(|e| e.into_inner());
+                                            guard.radio_hub.mic_listening = false;
+                                            guard.radio_hub.last_stt_error = Some(err);
+                                            guard.radio_hub.pending_early_voice_heard =
+                                                Some((String::new(), false));
+                                            guard.bump_ui_version();
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let mut guard = st_vad.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.radio_hub.mic_listening = false;
+                                guard.radio_hub.last_stt_error = Some(err);
+                                guard.radio_hub.pending_early_voice_heard =
+                                    Some((String::new(), false));
+                                guard.bump_ui_version();
+                            }
+                        });
+                    (Some(cfg.voice_vad_silence_ms), Some(cb))
+                } else {
+                    (None, None)
+                };
+
+                let res = start_mic_recording_with_vad(&cache_dir, vad_ms, on_vad_stop);
                 match res {
                     Ok(()) => {
                         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.radio_hub.last_mic_status =
-                            Some("Listening (recording mic)...".to_string());
+                        guard.radio_hub.last_mic_status = Some(if vad_ms.is_some() {
+                            format!(
+                                "Listening (VAD auto-send after {}ms silence)...",
+                                cfg.voice_vad_silence_ms
+                            )
+                        } else {
+                            "Listening (recording mic)...".to_string()
+                        });
                         guard.radio_hub.last_stt_error = None;
                         guard.bump_ui_version();
                         drop(guard);
@@ -781,28 +904,35 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>, stop: A
             }
         }
         ("GET", "/api/v1/radio/outbound") => {
-            let (item, audio_gain) = {
+            let (item, audio_gain, early_heard) = {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 let gain = f32::from(guard.config.tts_volume_pct.clamp(20, 400)) / 100.0;
-                (guard.radio_hub.pop_outbound(), gain)
+                let early = guard.radio_hub.pending_early_voice_heard.take();
+                (guard.radio_hub.pop_outbound(), gain, early)
             };
-            match item {
-                Some(o) => send_json(
-                    &mut stream,
-                    "200 OK",
-                    &json!({
-                        "has_item": true,
-                        "id": o.id,
-                        "text": o.text,
-                        "vehicle": o.vehicle,
-                        "has_audio": o.has_audio,
-                        "audio_gain": audio_gain,
-                        "run_game_command": o.run_game_command,
-                        "live_actions": o.live_actions
-                    }),
-                ),
-                None => send_json(&mut stream, "200 OK", &json!({ "has_item": false })),
+            let early_val = early_heard.map(|(heard_text, handled_directly)| {
+                json!({
+                    "heard_text": heard_text,
+                    "handled_directly": handled_directly
+                })
+            });
+            let mut payload = match item {
+                Some(o) => json!({
+                    "has_item": true,
+                    "id": o.id,
+                    "text": o.text,
+                    "vehicle": o.vehicle,
+                    "has_audio": o.has_audio,
+                    "audio_gain": audio_gain,
+                    "run_game_command": o.run_game_command,
+                    "live_actions": o.live_actions
+                }),
+                None => json!({ "has_item": false }),
+            };
+            if let Some(ev) = early_val {
+                payload["early_voice_heard"] = ev;
             }
+            send_json(&mut stream, "200 OK", &payload);
         }
         _ => {
             send_json(
