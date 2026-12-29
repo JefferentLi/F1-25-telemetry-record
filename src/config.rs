@@ -436,6 +436,10 @@ pub struct AddonConfig {
     pub auto_strategy_on_weather: bool,
     /// Lookahead window in minutes for weather forecast early-warning alerts (`0` = live transitions only, max `30`, default `10`).
     pub auto_strategy_weather_lead_min: u8,
+    /// Trigger once before race start (pre-race grid/strategy screen or Formation Lap start) for a pre-race briefing.
+    pub auto_strategy_on_pre_race: bool,
+    /// Trigger one lap before the ideal pit stop window (plus final-call/missed-window recovery if skipped).
+    pub auto_strategy_on_pit_window: bool,
     /// Allow auto-strategy briefings to execute live MFD/pit/Box actions (`false` = advisory only).
     pub auto_strategy_allow_mfd_actions: bool,
 
@@ -506,6 +510,8 @@ impl Default for AddonConfig {
             auto_strategy_final_laps_count: 5,
             auto_strategy_on_weather: true,
             auto_strategy_weather_lead_min: 10,
+            auto_strategy_on_pre_race: true,
+            auto_strategy_on_pit_window: true,
             auto_strategy_allow_mfd_actions: false,
 
             persona_cards_enabled: false,

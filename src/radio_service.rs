@@ -295,6 +295,108 @@ fn format_auto_strategy_prompt(trigger: &AutoStrategyTrigger, is_en: bool) -> St
                 )
             }
         }
+        AutoStrategyTrigger::PreRaceBriefing {
+            total_laps,
+            grid_position,
+            is_formation_lap,
+        } => {
+            let phase_en = if *is_formation_lap {
+                "Formation Lap"
+            } else {
+                "Pre-Race Grid"
+            };
+            let phase_zh = if *is_formation_lap {
+                "暖胎圈开始"
+            } else {
+                "赛前发车准备"
+            };
+            let pos_en = if *grid_position > 0 {
+                format!("P{grid_position}")
+            } else {
+                "the grid".to_string()
+            };
+            let pos_zh = if *grid_position > 0 {
+                format!("第{grid_position}位（P{grid_position}）")
+            } else {
+                "发车格".to_string()
+            };
+            if is_en {
+                format!(
+                    "[AUTO STRATEGY | PRE-RACE BRIEFING ({phase_en}, starting {pos_en}, {total_laps} laps)] Give a concise pit-wall pre-race briefing covering starting compound & spare tyre sets, fuel load margin, nearby grid rivals, current weather & rain forecast risk, target pit window, and tyre/brake warm-up or launch reminder."
+                )
+            } else {
+                format!(
+                    "[自动策略播报 | 赛前简报（{phase_zh}，{pos_zh}发车，共{total_laps}圈）] 请给出简明赛前策略汇报：起步轮胎配方与备胎库存、初始载油余量、周围发车对手、当前天气与降雨预报风险、预计进站窗口，以及暖胎/刹车预热和起步注意事项。"
+                )
+            }
+        }
+        AutoStrategyTrigger::PitWindowReminder {
+            current_lap,
+            total_laps,
+            ideal_lap,
+            latest_lap,
+            rejoin_position,
+            missed_or_final_call: false,
+        } => {
+            let rejoin_en = if *rejoin_position > 0 {
+                format!(", projected rejoin P{rejoin_position}")
+            } else {
+                String::new()
+            };
+            let rejoin_zh = if *rejoin_position > 0 {
+                format!("，预计出站P{rejoin_position}")
+            } else {
+                String::new()
+            };
+            if is_en {
+                format!(
+                    "[AUTO STRATEGY | PIT WINDOW NEXT LAP (now on Lap {current_lap}/{total_laps}, ideal pit Lap {ideal_lap}, latest Lap {latest_lap}{rejoin_en})] Remind the driver that the pit window opens next lap. Evaluate live tyre wear/temps, spare compounds, weather forecast, and traffic/undercut vs overcut to advise whether to box next lap or adjust."
+                )
+            } else {
+                format!(
+                    "[自动策略播报 | 进站前一圈提醒（当前第{current_lap}/{total_laps}圈，理想第{ideal_lap}圈进站，最晚第{latest_lap}圈{rejoin_zh}）] 请提醒车手下一圈即将进入进站窗口，结合当前四轮胎耗/胎温、可用备胎、天气预报以及前后车距，给出按计划下圈进站、提前Undercut或延后Overcut的明确建议。"
+                )
+            }
+        }
+        AutoStrategyTrigger::PitWindowReminder {
+            current_lap,
+            total_laps,
+            ideal_lap,
+            latest_lap,
+            rejoin_position,
+            missed_or_final_call: true,
+        } => {
+            let missed = current_lap > latest_lap;
+            let rejoin_en = if *rejoin_position > 0 {
+                format!(", projected rejoin P{rejoin_position}")
+            } else {
+                String::new()
+            };
+            let rejoin_zh = if *rejoin_position > 0 {
+                format!("，预计出站P{rejoin_position}")
+            } else {
+                String::new()
+            };
+            if is_en {
+                if missed {
+                    format!(
+                        "[AUTO STRATEGY | MISSED PIT WINDOW (now on Lap {current_lap}/{total_laps}, planned window was Laps {ideal_lap}-{latest_lap}{rejoin_en})] The driver has passed the planned pit window without pitting. Immediately check live tyre wear/temps, nearby gaps, weather, and any prior strategy agreement to advise boxing this lap or committing to an alternate stint."
+                    )
+                } else {
+                    format!(
+                        "[AUTO STRATEGY | FINAL PIT WINDOW LAP (now on Lap {current_lap}/{total_laps}, ideal was Lap {ideal_lap}, latest Lap {latest_lap}{rejoin_en})] The driver stayed out past the ideal lap and this lap is the latest planned pit window. Assess live tyre wear, gaps, and weather to give a clear box-this-lap vs stay-out call."
+                    )
+                }
+            } else if missed {
+                format!(
+                    "[自动策略播报 | 已错过原定进站窗口（当前第{current_lap}/{total_laps}圈，原定第{ideal_lap}-{latest_lap}圈进站{rejoin_zh}）] 车手已越过原定进站窗口仍未进站。请立刻结合当前四轮胎耗/胎温、前后车距、天气及此前沟通的策略约定，给出本圈尽快补进或切换备选长距离策略的明确建议。"
+                )
+            } else {
+                format!(
+                    "[自动策略播报 | 最后进站窗口提醒（当前第{current_lap}/{total_laps}圈，已过理想第{ideal_lap}圈，本圈第{latest_lap}圈为最晚窗口{rejoin_zh}）] 请结合实时胎耗、车距与天气，明确提醒车手本圈是原定窗口最后机会，给出本圈进站或继续外跑的决断。"
+                )
+            }
+        }
     }
 }
 

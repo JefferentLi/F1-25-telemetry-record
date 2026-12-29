@@ -7105,3 +7105,408 @@ fn test_live_tab_active_car_setup_recommendations_and_matching() {
 
     let _ = std::fs::remove_dir_all(&swofty_root);
 }
+
+#[test]
+fn test_auto_strategy_pre_race_briefing_and_pit_window_reminders() {
+    use std::sync::{Arc, Mutex};
+
+    use f1_ai_engineer::radio_service::submit_auto_strategy_briefing;
+    use f1_ai_engineer::state::AppState;
+    use f1_ai_engineer::swofty_ui::UiController;
+    use f1_ai_engineer::tracker::AutoStrategyTrigger;
+
+    let session_with_pit = |uid: u64,
+                            time: f32,
+                            frame: u32,
+                            total_laps: u8,
+                            sc: u8,
+                            paused: bool,
+                            ideal: u8,
+                            latest: u8,
+                            rejoin: u8| {
+        let mut buf =
+            build_session_packet_ext(2025, uid, time, frame, 15, total_laps, sc, paused, 0, 0, 0);
+        buf[HEADER_SIZE + 653] = ideal;
+        buf[HEADER_SIZE + 654] = latest;
+        buf[HEADER_SIZE + 655] = rejoin;
+        decode_packet(&buf).unwrap()
+    };
+
+    let lap_with_pits = |uid: u64,
+                         time: f32,
+                         frame: u32,
+                         lap_num: u8,
+                         dist: f32,
+                         driver_status: u8,
+                         pit_status: u8,
+                         num_pit_stops: u8| {
+        let mut buf = build_lap_packet_ext(
+            2025,
+            uid,
+            time,
+            frame,
+            0,
+            lap_num,
+            dist,
+            90_000,
+            driver_status,
+            2,
+        );
+        let base = HEADER_SIZE;
+        buf[base + 32] = 4; // P4 starting grid position
+        buf[base + 34] = pit_status;
+        buf[base + 35] = num_pit_stops;
+        decode_packet(&buf).unwrap()
+    };
+
+    let status_pkt = |uid: u64, time: f32, frame: u32| {
+        decode_packet(&build_full_status_packet(
+            2025,
+            uid,
+            time,
+            frame,
+            0,
+            1,
+            38.0,
+            110.0,
+            26.0,
+            4_000_000.0,
+            1,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ))
+        .unwrap()
+    };
+
+    let cfg = AddonConfig {
+        auto_strategy_enabled: true,
+        auto_strategy_lap_interval: 0,
+        auto_strategy_on_final_laps: false,
+        auto_strategy_on_pre_race: true,
+        auto_strategy_on_pit_window: true,
+        ..AddonConfig::default()
+    };
+
+    // 1. Pre-Race Briefing (Formation Lap OFF): fires immediately on Pre-Race Grid / Strategy screen
+    //    even while game_paused == true and driver_status == 0 (in garage / strategy UI), BEFORE lights out.
+    let mut t_grid = TelemetryTracker::new();
+    assert!(
+        t_grid
+            .ingest(session_with_pit(9101, 0.1, 1, 25, 0, true, 14, 16, 8), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, 0.2, 2, 1, -45.0, 0, 0, 0), &cfg)
+            .auto_strategy
+            .is_none(),
+        "must wait for initial CarStatus packet so tyre/fuel data is ready"
+    );
+    let tr_grid = t_grid.ingest(status_pkt(9101, 0.3, 3), &cfg);
+    assert_eq!(
+        tr_grid.auto_strategy,
+        Some(AutoStrategyTrigger::PreRaceBriefing {
+            total_laps: 25,
+            grid_position: 4,
+            is_formation_lap: false,
+        })
+    );
+    // Must not fire a second time on grid or after lights out.
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, 0.5, 4, 1, -45.0, 0, 0, 0), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+    assert!(
+        t_grid
+            .ingest(
+                session_with_pit(9101, 5.0, 5, 25, 0, false, 14, 16, 8),
+                &cfg
+            )
+            .auto_strategy
+            .is_none()
+    );
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, 5.1, 6, 1, 120.0, 4, 0, 0), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+
+    // 2. Pre-Race Briefing (Formation Lap ON): fires immediately on the first complete Formation Lap frame.
+    let mut t_form = TelemetryTracker::new();
+    t_form.ingest(
+        session_with_pit(9102, 0.1, 1, 25, 3, false, 14, 16, 8),
+        &cfg,
+    );
+    t_form.ingest(lap_with_pits(9102, 0.2, 2, 1, 80.0, 4, 0, 0), &cfg);
+    let tr_form = t_form.ingest(status_pkt(9102, 0.3, 3), &cfg);
+    assert_eq!(
+        tr_form.auto_strategy,
+        Some(AutoStrategyTrigger::PreRaceBriefing {
+            total_laps: 25,
+            grid_position: 4,
+            is_formation_lap: true,
+        })
+    );
+    // Does not re-fire later in formation lap or after lights out (3 -> 0).
+    assert!(
+        t_form
+            .ingest(lap_with_pits(9102, 40.0, 4, 1, 3000.0, 4, 0, 0), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+    assert!(
+        t_form
+            .ingest(
+                session_with_pit(9102, 95.0, 5, 25, 0, false, 14, 16, 8),
+                &cfg
+            )
+            .auto_strategy
+            .is_none()
+    );
+
+    // 3. Mid-Race Join Lockout: joining on Lap 2 never fires Pre-Race Briefing.
+    let mut t_mid = TelemetryTracker::new();
+    t_mid.ingest(
+        session_with_pit(9103, 120.0, 1, 25, 0, false, 14, 16, 8),
+        &cfg,
+    );
+    t_mid.ingest(lap_with_pits(9103, 120.1, 2, 2, 500.0, 4, 0, 0), &cfg);
+    assert!(
+        t_mid
+            .ingest(status_pkt(9103, 120.2, 3), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+
+    // 4. Pit-Window Pre-Pit Reminder + Strategy Shift + Missed/Final-Call + Multi-Stop.
+    let mut frame = 10u32;
+    let mut time = 20.0f32;
+    // Advance from Lap 1 to Lap 12: no pit trigger yet (ideal = 14).
+    for lap in 2..=12u8 {
+        frame += 1;
+        time += 90.0;
+        let tr = t_grid.ingest(lap_with_pits(9101, time, frame, lap, 100.0, 4, 0, 0), &cfg);
+        assert!(
+            tr.auto_strategy.is_none(),
+            "unexpected trigger on lap {lap}: {:?}",
+            tr.auto_strategy
+        );
+    }
+    // Entering Lap 13 (= ideal - 1): fires Pre-Pit Reminder!
+    frame += 1;
+    time += 90.0;
+    let tr_pre_pit = t_grid.ingest(lap_with_pits(9101, time, frame, 13, 100.0, 4, 0, 0), &cfg);
+    assert_eq!(
+        tr_pre_pit.auto_strategy,
+        Some(AutoStrategyTrigger::PitWindowReminder {
+            current_lap: 13,
+            total_laps: 25,
+            ideal_lap: 14,
+            latest_lap: 16,
+            rejoin_position: 8,
+            missed_or_final_call: false,
+        })
+    );
+
+    // Strategy jitters by +1 lap (ideal 14 -> 15): entering Lap 14 must NOT re-trigger.
+    frame += 1;
+    time += 10.0;
+    t_grid.ingest(
+        session_with_pit(9101, time, frame, 25, 0, false, 15, 17, 7),
+        &cfg,
+    );
+    frame += 1;
+    time += 80.0;
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, time, frame, 14, 100.0, 4, 0, 0), &cfg)
+            .auto_strategy
+            .is_none(),
+        "±1 lap ideal-lap jitter should not spam a duplicate reminder"
+    );
+
+    // Player changes strategy significantly (ideal 14 -> 18, latest 20): re-arms for Lap 17!
+    frame += 1;
+    time += 10.0;
+    t_grid.ingest(
+        session_with_pit(9101, time, frame, 25, 0, false, 18, 20, 6),
+        &cfg,
+    );
+    for lap in 15..=16u8 {
+        frame += 1;
+        time += 90.0;
+        assert!(
+            t_grid
+                .ingest(lap_with_pits(9101, time, frame, lap, 100.0, 4, 0, 0), &cfg)
+                .auto_strategy
+                .is_none()
+        );
+    }
+    frame += 1;
+    time += 90.0;
+    let tr_rearmed = t_grid.ingest(lap_with_pits(9101, time, frame, 17, 100.0, 4, 0, 0), &cfg);
+    assert_eq!(
+        tr_rearmed.auto_strategy,
+        Some(AutoStrategyTrigger::PitWindowReminder {
+            current_lap: 17,
+            total_laps: 25,
+            ideal_lap: 18,
+            latest_lap: 20,
+            rejoin_position: 6,
+            missed_or_final_call: false,
+        })
+    );
+
+    // Player stays out past ideal lap 18 (num_pit_stops still 0):
+    // Lap 18 and Lap 19 stay quiet; entering Lap 20 (= latest_lap) fires ONE Final-Call reminder.
+    for lap in 18..=19u8 {
+        frame += 1;
+        time += 90.0;
+        assert!(
+            t_grid
+                .ingest(lap_with_pits(9101, time, frame, lap, 100.0, 4, 0, 0), &cfg)
+                .auto_strategy
+                .is_none()
+        );
+    }
+    frame += 1;
+    time += 90.0;
+    let tr_final_call = t_grid.ingest(lap_with_pits(9101, time, frame, 20, 100.0, 4, 0, 0), &cfg);
+    assert_eq!(
+        tr_final_call.auto_strategy,
+        Some(AutoStrategyTrigger::PitWindowReminder {
+            current_lap: 20,
+            total_laps: 25,
+            ideal_lap: 18,
+            latest_lap: 20,
+            rejoin_position: 6,
+            missed_or_final_call: true,
+        })
+    );
+    // Staying out past latest_lap onto Lap 21 does NOT spam another final call.
+    frame += 1;
+    time += 90.0;
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, time, frame, 21, 100.0, 4, 0, 0), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+
+    // Multi-stop: player pits on Lap 21 (num_pit_stops 0 -> 1) and Stint 2 ideal_lap becomes 23 (latest 24).
+    // Entering Lap 22 (= 23 - 1) fires a clean Stint 2 Pre-Pit Reminder!
+    frame += 1;
+    time += 10.0;
+    t_grid.ingest(
+        session_with_pit(9101, time, frame, 25, 0, false, 23, 24, 5),
+        &cfg,
+    );
+    frame += 1;
+    time += 80.0;
+    let tr_stint2 = t_grid.ingest(lap_with_pits(9101, time, frame, 22, 100.0, 4, 0, 1), &cfg);
+    assert_eq!(
+        tr_stint2.auto_strategy,
+        Some(AutoStrategyTrigger::PitWindowReminder {
+            current_lap: 22,
+            total_laps: 25,
+            ideal_lap: 23,
+            latest_lap: 24,
+            rejoin_position: 5,
+            missed_or_final_call: false,
+        })
+    );
+
+    // 5. Bilingual Prompts + Settings UI Toggle Persistence + Radio Summary Verification.
+    let tmp_dir = temp_dir("pre_race_pit_ui");
+    let swofty_root = temp_dir("swofty_pre_race_pit");
+    let data_dir = swofty_root
+        .join("addon-data")
+        .join("tasteroid.ai-engineer-telemetry");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let mut ui_cfg = cfg.clone();
+    ui_cfg.engineer_language = "zh".to_string();
+    ui_cfg.save(&data_dir).unwrap();
+
+    let state = Arc::new(Mutex::new(AppState::new(
+        data_dir.clone(),
+        tmp_dir.clone(),
+        ui_cfg,
+    )));
+    let rec_pre_zh = submit_auto_strategy_briefing(&state, tr_grid.auto_strategy.unwrap());
+    assert_eq!(rec_pre_zh.source, "auto_strategy:pre_race");
+    assert!(rec_pre_zh.prompt_text.contains("赛前简报"));
+    assert!(rec_pre_zh.prompt_text.contains("赛前发车准备"));
+
+    let rec_pit_zh = submit_auto_strategy_briefing(&state, tr_pre_pit.auto_strategy.unwrap());
+    assert_eq!(rec_pit_zh.source, "auto_strategy:pit_window");
+    assert!(rec_pit_zh.prompt_text.contains("进站前一圈提醒"));
+    assert!(rec_pit_zh.prompt_text.contains("理想第14圈进站"));
+
+    let rec_fc_zh = submit_auto_strategy_briefing(&state, tr_final_call.auto_strategy.unwrap());
+    assert_eq!(rec_fc_zh.source, "auto_strategy:pit_window");
+    assert!(rec_fc_zh.prompt_text.contains("最后进站窗口提醒"));
+
+    {
+        state.lock().unwrap().config.engineer_language = "en".to_string();
+    }
+    let rec_form_en = submit_auto_strategy_briefing(&state, tr_form.auto_strategy.unwrap());
+    assert_eq!(rec_form_en.source, "auto_strategy:pre_race");
+    assert!(rec_form_en.prompt_text.contains("PRE-RACE BRIEFING"));
+    assert!(rec_form_en.prompt_text.contains("Formation Lap"));
+
+    let rec_pit_en = submit_auto_strategy_briefing(&state, tr_rearmed.auto_strategy.unwrap());
+    assert_eq!(rec_pit_en.source, "auto_strategy:pit_window");
+    assert!(rec_pit_en.prompt_text.contains("PIT WINDOW NEXT LAP"));
+    assert!(rec_pit_en.prompt_text.contains("ideal pit Lap 18"));
+
+    let mut ui = UiController {
+        active_tab: "settings".to_string(),
+        ..UiController::default()
+    };
+    let settings_en = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(settings_en.contains("auto_strategy_on_pre_race"));
+    assert!(settings_en.contains("auto_strategy_on_pit_window"));
+
+    ui.active_tab = "radio".to_string();
+    let radio_en = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(radio_en.contains("Pre:ON · Pit:ON"));
+
+    // Switch launcher language to zh-CN and verify Chinese Radio summary + Settings labels.
+    std::fs::write(
+        swofty_root.join("config.json"),
+        r#"{ "language": "zh-CN" }"#,
+    )
+    .unwrap();
+    let radio_zh = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(radio_zh.contains("赛前:开 · 进站:开"));
+
+    // Submit form disabling both toggles and verify disk persistence.
+    ui.handle_event(
+        &state,
+        &serde_json::json!({
+            "submit": {
+                "form": "auto_strategy_settings_form",
+                "values": {
+                    "auto_strategy_on_pre_race": false,
+                    "auto_strategy_on_pit_window": false
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let reloaded = AddonConfig::load(&data_dir);
+    assert!(!reloaded.auto_strategy_on_pre_race);
+    assert!(!reloaded.auto_strategy_on_pit_window);
+
+    let radio_zh_off = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(radio_zh_off.contains("赛前:关 · 进站:关"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = std::fs::remove_dir_all(&swofty_root);
+}

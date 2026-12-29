@@ -319,6 +319,19 @@ pub enum AutoStrategyTrigger {
         lead_time_min: u8,
         rain_percentage: u8,
     },
+    PreRaceBriefing {
+        total_laps: u8,
+        grid_position: u8,
+        is_formation_lap: bool,
+    },
+    PitWindowReminder {
+        current_lap: u8,
+        total_laps: u8,
+        ideal_lap: u8,
+        latest_lap: u8,
+        rejoin_position: u8,
+        missed_or_final_call: bool,
+    },
 }
 
 impl AutoStrategyTrigger {
@@ -331,6 +344,8 @@ impl AutoStrategyTrigger {
             Self::CarDamage { .. } => "auto_strategy:car_damage",
             Self::FinalLaps { .. } => "auto_strategy:final_laps",
             Self::WeatherChange { .. } => "auto_strategy:weather",
+            Self::PreRaceBriefing { .. } => "auto_strategy:pre_race",
+            Self::PitWindowReminder { .. } => "auto_strategy:pit_window",
         }
     }
 
@@ -344,7 +359,7 @@ pub fn auto_strategy_source_priority(source: &str) -> u8 {
         "auto_strategy:red_flag" => 5,
         "auto_strategy:safety_car" => 4,
         "auto_strategy:vsc" | "auto_strategy:car_damage" | "auto_strategy:weather" => 3,
-        "auto_strategy:final_laps" => 2,
+        "auto_strategy:final_laps" | "auto_strategy:pit_window" | "auto_strategy:pre_race" => 2,
         "auto_strategy:lap_interval" => 1,
         _ => 0,
     }
@@ -489,6 +504,11 @@ pub struct TelemetryTracker {
     last_weather_live_trigger_time_s: Option<f32>,
     last_weather_forecast_trigger_time_s: Option<f32>,
     last_forecast_weather_tier: Option<WeatherTier>,
+    pre_race_briefing_fired: bool,
+    /// `(num_pit_stops, ideal_lap)` for the stint where Pre-Pit (ideal - 1) reminder fired.
+    pit_window_reminded_stint: Option<(u8, u8)>,
+    /// `num_pit_stops` for the stint where Final-Call / Missed-Pit-Window reminder fired.
+    pit_window_final_call_stint: Option<u8>,
     session_summary_flushed: bool,
 }
 
@@ -554,6 +574,9 @@ impl TelemetryTracker {
             last_weather_live_trigger_time_s: None,
             last_weather_forecast_trigger_time_s: None,
             last_forecast_weather_tier: None,
+            pre_race_briefing_fired: false,
+            pit_window_reminded_stint: None,
+            pit_window_final_call_stint: None,
             session_summary_flushed: false,
         }
     }
@@ -1098,6 +1121,27 @@ impl TelemetryTracker {
                             if remaining > config.auto_strategy_final_laps_count {
                                 self.final_laps_fired = false;
                             }
+                            let ideal = s.pit_stop_window_ideal_lap;
+                            let latest = s.pit_stop_window_latest_lap.max(ideal);
+                            if self
+                                .pit_window_reminded_stint
+                                .is_some_and(|(stops, prev_ideal)| {
+                                    stops >= lap.num_pit_stops
+                                        && lap.current_lap_num < prev_ideal.saturating_sub(1)
+                                })
+                            {
+                                self.pit_window_reminded_stint = None;
+                            }
+                            if self
+                                .pit_window_final_call_stint
+                                .is_some_and(|stops| stops >= lap.num_pit_stops)
+                                && (ideal == 0 || lap.current_lap_num < latest)
+                            {
+                                self.pit_window_final_call_stint = None;
+                            }
+                        }
+                        if lap.current_lap_num == 1 && lap.lap_distance_m < 0.0 {
+                            self.pre_race_briefing_fired = false;
                         }
                         self.cancel_pending_damage_for_flashback();
                         self.last_damage_trigger_time_s = None;
@@ -1175,6 +1219,7 @@ impl TelemetryTracker {
         }
 
         if !is_ignored {
+            self.evaluate_pre_race_trigger(config, &mut trigger);
             self.maybe_flush_pending_damage(config, hdr.session_time, &mut trigger);
         }
 
@@ -1855,6 +1900,131 @@ impl TelemetryTracker {
         );
     }
 
+    fn evaluate_pre_race_trigger(&mut self, config: &AddonConfig, trigger: &mut TrackerTrigger) {
+        if self.pre_race_briefing_fired {
+            return;
+        }
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
+        if !is_race_session(s.session_type_id) || s.is_spectating {
+            return;
+        }
+        let Some(lap) = self.latest_lap else {
+            return;
+        };
+        let in_formation = s.safety_car_status_id == 3;
+        let already_racing = !in_formation
+            && (lap.current_lap_num > 1 || (lap.current_lap_num == 1 && lap.lap_distance_m >= 0.0));
+        if already_racing {
+            // Joined mid-race or race already launched -> lock out pre-race briefing for this session.
+            self.pre_race_briefing_fired = true;
+            return;
+        }
+
+        if !config.auto_strategy_enabled || !config.auto_strategy_on_pre_race {
+            return;
+        }
+        // Wait until starting tyre/fuel status packet has also arrived so summary.json is complete.
+        if self.latest_status.is_none() {
+            return;
+        }
+
+        let in_pre_race_grid = lap.current_lap_num <= 1 && lap.lap_distance_m < 0.0;
+        if !in_formation && !in_pre_race_grid {
+            return;
+        }
+
+        self.pre_race_briefing_fired = true;
+        Self::set_auto_strategy(
+            trigger,
+            AutoStrategyTrigger::PreRaceBriefing {
+                total_laps: s.total_laps,
+                grid_position: lap.car_position,
+                is_formation_lap: in_formation,
+            },
+        );
+    }
+
+    fn evaluate_pit_window_trigger(
+        &mut self,
+        finished_lap_num: u8,
+        total_laps: u8,
+        config: &AddonConfig,
+        trigger: &mut TrackerTrigger,
+    ) -> bool {
+        if !config.auto_strategy_on_pit_window {
+            return false;
+        }
+        let Some(s) = self.session.as_ref() else {
+            return false;
+        };
+        let ideal = s.pit_stop_window_ideal_lap;
+        if ideal < 2 || ideal >= total_laps {
+            return false;
+        }
+        let latest = s.pit_stop_window_latest_lap.max(ideal);
+        let rejoin = s.pit_stop_rejoin_position;
+
+        let Some(lap) = self.latest_lap else {
+            return false;
+        };
+        if lap.pit_status > 0 {
+            return false;
+        }
+
+        let pit_stops = lap.num_pit_stops;
+        let next_lap = finished_lap_num.saturating_add(1);
+
+        // 1. Pre-Pit Reminder: entering lap `ideal - 1` (1 lap before ideal pit stop).
+        if next_lap.saturating_add(1) == ideal {
+            let already_reminded =
+                self.pit_window_reminded_stint
+                    .is_some_and(|(stops, prev_ideal)| {
+                        stops == pit_stops && ideal.abs_diff(prev_ideal) < 2
+                    });
+            if !already_reminded {
+                self.pit_window_reminded_stint = Some((pit_stops, ideal));
+                Self::set_auto_strategy(
+                    trigger,
+                    AutoStrategyTrigger::PitWindowReminder {
+                        current_lap: next_lap,
+                        total_laps,
+                        ideal_lap: ideal,
+                        latest_lap: latest,
+                        rejoin_position: rejoin,
+                        missed_or_final_call: false,
+                    },
+                );
+                return true;
+            }
+            return false;
+        }
+
+        // 2. Final-Call / Missed Pit Window: passed `ideal` without pitting (`pit_stops` unchanged).
+        //    - Multi-lap window (`latest > ideal`): fire once when entering `latest` (final chance).
+        //    - Single-lap window (`latest == ideal`) or jumped past `latest`: fire once when `next_lap > latest`.
+        let should_final_call =
+            (latest > ideal && next_lap == latest) || (next_lap > ideal && next_lap > latest);
+        if should_final_call && self.pit_window_final_call_stint != Some(pit_stops) {
+            self.pit_window_final_call_stint = Some(pit_stops);
+            Self::set_auto_strategy(
+                trigger,
+                AutoStrategyTrigger::PitWindowReminder {
+                    current_lap: next_lap,
+                    total_laps,
+                    ideal_lap: ideal,
+                    latest_lap: latest,
+                    rejoin_position: rejoin,
+                    missed_or_final_call: true,
+                },
+            );
+            return true;
+        }
+
+        false
+    }
+
     fn evaluate_lap_completion_trigger(
         &mut self,
         finished_lap_num: u8,
@@ -1871,7 +2041,7 @@ impl TelemetryTracker {
         }
         let remaining_laps = total_laps - finished_lap_num;
 
-        // FinalLaps takes priority over LapInterval when overlapping.
+        // FinalLaps takes priority over PitWindowReminder and LapInterval when overlapping.
         if config.auto_strategy_on_final_laps
             && !self.final_laps_fired
             && total_laps > config.auto_strategy_final_laps_count
@@ -1886,6 +2056,11 @@ impl TelemetryTracker {
                     total_laps,
                 },
             );
+            return;
+        }
+
+        // PitWindowReminder takes priority over generic LapInterval on the same lap.
+        if self.evaluate_pit_window_trigger(finished_lap_num, total_laps, config, trigger) {
             return;
         }
 

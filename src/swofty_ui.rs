@@ -3310,6 +3310,22 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                         },
                         {
                             "toggle": {
+                                "id": "auto_strategy_on_pre_race",
+                                "label": tr(zh, "Pre-Race Strategy Briefing (Grid / Formation Lap)", "赛前策略汇报（发车格 / 暖胎圈）"),
+                                "value": cfg.auto_strategy_on_pre_race,
+                                "help": tr(zh, "Automatically delivers a pre-race briefing once per race: immediately on the pre-race strategy/grid screen (formation lap off) or as soon as the formation lap starts (formation lap on).", "每场正赛开始前自动触发一次赛前汇报：未开暖胎圈时在发车前策略/发车格界面立刻播报；开启暖胎圈时在进入暖胎圈瞬间立刻播报。")
+                            }
+                        },
+                        {
+                            "toggle": {
+                                "id": "auto_strategy_on_pit_window",
+                                "label": tr(zh, "Pre-Pit-Window & Missed-Window Reminder", "进站窗口前一圈及错过窗口提醒"),
+                                "value": cfg.auto_strategy_on_pit_window,
+                                "help": tr(zh, "Reminds 1 lap before the live ideal pit lap (re-arms if strategy shifts ≥2 laps or after pitting for multi-stop races), and gives a single final-call / recovery alert if you stay out past the ideal window.", "在当前策略理想进站圈的前 1 圈自动提醒（若策略变动 ≥2 圈或多停进站后会自动重整下一停）；若错过理想进站圈仍未进站，仅在最后窗口追加一次提醒。")
+                            }
+                        },
+                        {
+                            "toggle": {
                                 "id": "auto_strategy_allow_mfd_actions",
                                 "label": tr(zh, "Allow MFD / Pit Actions in Auto Strategy", "允许自动策略执行 MFD / 进站操作"),
                                 "value": cfg.auto_strategy_allow_mfd_actions,
@@ -3396,8 +3412,18 @@ fn build_radio_tab(guard: &AppState, zh: bool) -> Vec<Value> {
         };
         if zh {
             format!(
-                "开启 · 每 {} 圈 · 安全车:{} · 红旗:{} · 天气:{} · 车损:{} (≥{}%) · 尾声:{} ({}圈) · MFD:{}",
+                "开启 · 每 {} 圈 · 赛前:{} · 进站:{} · 安全车:{} · 红旗:{} · 天气:{} · 车损:{} (≥{}%) · 尾声:{} ({}圈) · MFD:{}",
                 cfg.auto_strategy_lap_interval,
+                if cfg.auto_strategy_on_pre_race {
+                    on_txt
+                } else {
+                    off_txt
+                },
+                if cfg.auto_strategy_on_pit_window {
+                    on_txt
+                } else {
+                    off_txt
+                },
                 if cfg.auto_strategy_on_safety_car {
                     on_txt
                 } else {
@@ -3429,8 +3455,18 @@ fn build_radio_tab(guard: &AppState, zh: bool) -> Vec<Value> {
             )
         } else {
             format!(
-                "ON · Every {}L · SC:{} · RF:{} · Wx:{} · Dmg:{} (≥{}%) · Final:{} ({}L) · MFD:{}",
+                "ON · Every {}L · Pre:{} · Pit:{} · SC:{} · RF:{} · Wx:{} · Dmg:{} (≥{}%) · Final:{} ({}L) · MFD:{}",
                 cfg.auto_strategy_lap_interval,
+                if cfg.auto_strategy_on_pre_race {
+                    on_txt
+                } else {
+                    off_txt
+                },
+                if cfg.auto_strategy_on_pit_window {
+                    on_txt
+                } else {
+                    off_txt
+                },
                 if cfg.auto_strategy_on_safety_car {
                     on_txt
                 } else {
@@ -4082,6 +4118,12 @@ fn apply_auto_strategy_settings_submit(
     }
     if let Some(n) = json_as_u64(&values["auto_strategy_weather_lead_min"]) {
         cfg.auto_strategy_weather_lead_min = n.clamp(0, 30) as u8;
+    }
+    if let Some(b) = values["auto_strategy_on_pre_race"].as_bool() {
+        cfg.auto_strategy_on_pre_race = b;
+    }
+    if let Some(b) = values["auto_strategy_on_pit_window"].as_bool() {
+        cfg.auto_strategy_on_pit_window = b;
     }
     if let Some(b) = values["auto_strategy_allow_mfd_actions"].as_bool() {
         cfg.auto_strategy_allow_mfd_actions = b;
