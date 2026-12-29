@@ -3,10 +3,13 @@ use std::thread;
 
 use crate::agy_cli::build_agy_radio_prompt_with_context;
 use crate::command_bridge::{AiCommandRequest, CarSetupPatch, PitStrategyPatch, QueuedAiCommand};
-use crate::llm_client::{MemoryQueryContext, query_engineer_llm_with_memory};
+use crate::llm_client::{
+    MemoryQueryContext, query_engineer_llm_with_memory, reflect_session_into_driver_profile,
+};
 use crate::memory::{
-    HotRadioTurn, MemoryNoteDraft, RadioMemoryEntry, append_durable_note, append_radio_exchange,
-    build_hot_memory_context, fnv1a64, load_active_persona_text,
+    HotRadioTurn, MemoryNoteDraft, RadioMemoryEntry, SessionMemorySnapshot, append_durable_note,
+    append_radio_exchange, build_hot_memory_context, build_post_session_reflection_prompt, fnv1a64,
+    load_active_persona_text, read_driver_profile_parts, update_driver_profile_ai_section,
 };
 use crate::protocol::types::{is_race_session, session_type_name};
 use crate::radio_hub::{
@@ -16,7 +19,7 @@ use crate::state::AppState;
 use crate::tracker::AutoStrategyTrigger;
 use crate::voice_io::synthesize_radio_wav;
 
-fn collect_recent_hot_turns(guard: &AppState) -> Vec<HotRadioTurn> {
+pub fn collect_recent_hot_turns(guard: &AppState) -> Vec<HotRadioTurn> {
     guard
         .radio_hub
         .requests
@@ -292,6 +295,108 @@ fn format_auto_strategy_prompt(trigger: &AutoStrategyTrigger, is_en: bool) -> St
             } else {
                 format!(
                     "[自动策略播报 | 第{lap}/{total_laps}圈 实时天气变化：{from_weather} → {to_weather}] 赛道天气已实时切换！请立刻评估干/半雨/全雨胎切换时机、是否需要进站换胎以及刹车平衡与驾驶注意事项。"
+                )
+            }
+        }
+        AutoStrategyTrigger::PreRaceBriefing {
+            total_laps,
+            grid_position,
+            is_formation_lap,
+        } => {
+            let phase_en = if *is_formation_lap {
+                "Formation Lap"
+            } else {
+                "Pre-Race Grid"
+            };
+            let phase_zh = if *is_formation_lap {
+                "暖胎圈开始"
+            } else {
+                "赛前发车准备"
+            };
+            let pos_en = if *grid_position > 0 {
+                format!("P{grid_position}")
+            } else {
+                "the grid".to_string()
+            };
+            let pos_zh = if *grid_position > 0 {
+                format!("第{grid_position}位（P{grid_position}）")
+            } else {
+                "发车格".to_string()
+            };
+            if is_en {
+                format!(
+                    "[AUTO STRATEGY | PRE-RACE BRIEFING ({phase_en}, starting {pos_en}, {total_laps} laps)] Give a concise pit-wall pre-race briefing covering starting compound & spare tyre sets, fuel load margin, nearby grid rivals, current weather & rain forecast risk, target pit window, and tyre/brake warm-up or launch reminder."
+                )
+            } else {
+                format!(
+                    "[自动策略播报 | 赛前简报（{phase_zh}，{pos_zh}发车，共{total_laps}圈）] 请给出简明赛前策略汇报：起步轮胎配方与备胎库存、初始载油余量、周围发车对手、当前天气与降雨预报风险、预计进站窗口，以及暖胎/刹车预热和起步注意事项。"
+                )
+            }
+        }
+        AutoStrategyTrigger::PitWindowReminder {
+            current_lap,
+            total_laps,
+            ideal_lap,
+            latest_lap,
+            rejoin_position,
+            missed_or_final_call: false,
+        } => {
+            let rejoin_en = if *rejoin_position > 0 {
+                format!(", projected rejoin P{rejoin_position}")
+            } else {
+                String::new()
+            };
+            let rejoin_zh = if *rejoin_position > 0 {
+                format!("，预计出站P{rejoin_position}")
+            } else {
+                String::new()
+            };
+            if is_en {
+                format!(
+                    "[AUTO STRATEGY | PIT WINDOW NEXT LAP (now on Lap {current_lap}/{total_laps}, ideal pit Lap {ideal_lap}, latest Lap {latest_lap}{rejoin_en})] Remind the driver that the pit window opens next lap. Evaluate live tyre wear/temps, spare compounds, weather forecast, and traffic/undercut vs overcut to advise whether to box next lap or adjust."
+                )
+            } else {
+                format!(
+                    "[自动策略播报 | 进站前一圈提醒（当前第{current_lap}/{total_laps}圈，理想第{ideal_lap}圈进站，最晚第{latest_lap}圈{rejoin_zh}）] 请提醒车手下一圈即将进入进站窗口，结合当前四轮胎耗/胎温、可用备胎、天气预报以及前后车距，给出按计划下圈进站、提前Undercut或延后Overcut的明确建议。"
+                )
+            }
+        }
+        AutoStrategyTrigger::PitWindowReminder {
+            current_lap,
+            total_laps,
+            ideal_lap,
+            latest_lap,
+            rejoin_position,
+            missed_or_final_call: true,
+        } => {
+            let missed = current_lap > latest_lap;
+            let rejoin_en = if *rejoin_position > 0 {
+                format!(", projected rejoin P{rejoin_position}")
+            } else {
+                String::new()
+            };
+            let rejoin_zh = if *rejoin_position > 0 {
+                format!("，预计出站P{rejoin_position}")
+            } else {
+                String::new()
+            };
+            if is_en {
+                if missed {
+                    format!(
+                        "[AUTO STRATEGY | MISSED PIT WINDOW (now on Lap {current_lap}/{total_laps}, planned window was Laps {ideal_lap}-{latest_lap}{rejoin_en})] The driver has passed the planned pit window without pitting. Immediately check live tyre wear/temps, nearby gaps, weather, and any prior strategy agreement to advise boxing this lap or committing to an alternate stint."
+                    )
+                } else {
+                    format!(
+                        "[AUTO STRATEGY | FINAL PIT WINDOW LAP (now on Lap {current_lap}/{total_laps}, ideal was Lap {ideal_lap}, latest Lap {latest_lap}{rejoin_en})] The driver stayed out past the ideal lap and this lap is the latest planned pit window. Assess live tyre wear, gaps, and weather to give a clear box-this-lap vs stay-out call."
+                    )
+                }
+            } else if missed {
+                format!(
+                    "[自动策略播报 | 已错过原定进站窗口（当前第{current_lap}/{total_laps}圈，原定第{ideal_lap}-{latest_lap}圈进站{rejoin_zh}）] 车手已越过原定进站窗口仍未进站。请立刻结合当前四轮胎耗/胎温、前后车距、天气及此前沟通的策略约定，给出本圈尽快补进或切换备选长距离策略的明确建议。"
+                )
+            } else {
+                format!(
+                    "[自动策略播报 | 最后进站窗口提醒（当前第{current_lap}/{total_laps}圈，已过理想第{ideal_lap}圈，本圈第{latest_lap}圈为最晚窗口{rejoin_zh}）] 请结合实时胎耗、车距与天气，明确提醒车手本圈是原定窗口最后机会，给出本圈进站或继续外跑的决断。"
                 )
             }
         }
@@ -1223,4 +1328,195 @@ pub fn execute_mfd_strategy_command(
         let _ = append_radio_exchange(&export_root, &persona_id, &entry, is_en);
     }
     Ok((cmd_record, outbound))
+}
+
+/// Automatically triggered after any completed session (`completed_laps >= 1`) when
+/// `race_memory_enabled && race_memory_auto_capture && race_memory_auto_profile_reflection`.
+/// In a single background call, asks the AI Engineer to:
+/// 1) Speak a concise 1-2 sentence cooldown-lap / post-session radio message reacting to
+///    start-to-finish position gain/loss, AND
+/// 2) Consolidate & deduplicate the persona's `driver_profile.md` AI Memory Bank.
+pub fn trigger_post_session_profile_reflection(
+    state: &Arc<Mutex<AppState>>,
+    snap: SessionMemorySnapshot,
+    session_turns: Vec<HotRadioTurn>,
+) -> Option<RadioRequestRecord> {
+    if snap.completed_laps < 1 {
+        return None;
+    }
+
+    let (cfg, export_root, is_en, use_cli, use_api, record) = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = guard.config.clone();
+        if !cfg.race_memory_enabled
+            || !cfg.race_memory_auto_capture
+            || !cfg.race_memory_auto_profile_reflection
+        {
+            return None;
+        }
+
+        let has_api_key = !cfg.llm_api_key.trim().is_empty();
+        let use_cli =
+            cfg.engineer_mode.uses_agy_cli() && (!cfg.engineer_mode.uses_llm() || !has_api_key);
+        let use_api = !use_cli && cfg.engineer_mode.uses_llm() && has_api_key;
+        if !use_cli && !use_api {
+            return None;
+        }
+
+        let is_en = cfg.engineer_language == "en";
+        let export_root = cfg.effective_export_dir(&guard.data_dir);
+        let pos_badge = match (
+            snap.start_position.filter(|&p| p > 0),
+            snap.final_position.filter(|&p| p > 0),
+        ) {
+            (Some(s), Some(f)) => {
+                let d = i16::from(s) - i16::from(f);
+                format!("P{s}→P{f} ({d:+})")
+            }
+            (None, Some(f)) => format!("P{f}"),
+            _ => format!("{}L", snap.completed_laps),
+        };
+        let label = if is_en {
+            format!(
+                "[Post-Session Debrief] {} · {} · {pos_badge}",
+                snap.track_name, snap.session_type
+            )
+        } else {
+            format!(
+                "[赛后总结与记忆库更新] {} · {} · {pos_badge}",
+                snap.track_name, snap.session_type
+            )
+        };
+        let rec = guard.radio_hub.create_request(
+            "post_session:debrief",
+            label,
+            snap.track_name.clone(),
+            snap.completed_laps.min(255) as u8,
+            RadioRequestStatus::ProcessingLlm,
+        );
+        guard.bump_ui_version();
+        (cfg, export_root, is_en, use_cli, use_api, rec)
+    };
+
+    let (effective_pid, persona_display_name, style_excerpt) =
+        resolve_persona_prompt_context(&cfg, &export_root);
+    let (manual_notes, existing_ai_bank) = read_driver_profile_parts(&export_root, &effective_pid);
+
+    if use_cli {
+        let prompt = build_post_session_reflection_prompt(
+            &persona_display_name,
+            &style_excerpt,
+            &manual_notes,
+            &existing_ai_bank,
+            &snap,
+            &session_turns,
+            Some(&record.id),
+            is_en,
+            true,
+        );
+        let send_res = {
+            let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.agy_bridge.send_turn(
+                record.id.clone(),
+                "post_session:debrief".to_string(),
+                prompt,
+                cfg,
+                Arc::clone(state),
+            )
+        };
+        if let Err(err) = send_res {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.radio_hub.mark_error(&record.id, err);
+            guard.bump_ui_version();
+        }
+        return Some(record);
+    }
+
+    if use_api {
+        let prompt = build_post_session_reflection_prompt(
+            &persona_display_name,
+            &style_excerpt,
+            &manual_notes,
+            &existing_ai_bank,
+            &snap,
+            &session_turns,
+            None,
+            is_en,
+            false,
+        );
+        let st = Arc::clone(state);
+        let req_id = record.id.clone();
+        let _ = thread::Builder::new()
+            .name("f1-post-session-reflect".to_string())
+            .spawn(move || {
+                match reflect_session_into_driver_profile(&cfg, &prompt, is_en) {
+                    Ok(reply) => {
+                        let mut bank_updated = false;
+                        if !reply.memory_bank_markdown.trim().is_empty()
+                            && update_driver_profile_ai_section(
+                                &export_root,
+                                &effective_pid,
+                                &reply.memory_bank_markdown,
+                                is_en,
+                            )
+                            .is_ok()
+                        {
+                            bank_updated = true;
+                        }
+
+                        if !reply.radio_reply.trim().is_empty() {
+                            let details = if bank_updated {
+                                if is_en {
+                                    "Post-session cooldown radio delivered & driver_profile.md Memory Bank updated.".to_string()
+                                } else {
+                                    "已完成赛后冷却圈电台播报，并同步更新长期记忆库（driver_profile.md）。".to_string()
+                                }
+                            } else {
+                                reply.radio_reply.clone()
+                            };
+                            let _ = submit_external_radio_reply(
+                                &st,
+                                Some(&req_id),
+                                &format!("llm:{}", cfg.llm_model),
+                                reply.radio_reply,
+                                Some(details),
+                                None,
+                                None,
+                                Vec::new(),
+                            );
+                        } else {
+                            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                            let summary_msg = if bank_updated {
+                                if is_en {
+                                    "Updated driver_profile.md Memory Bank.".to_string()
+                                } else {
+                                    "已更新工程师长期记忆库（driver_profile.md）。".to_string()
+                                }
+                            } else {
+                                "Post-session reflection completed.".to_string()
+                            };
+                            let _ = guard.radio_hub.mark_replied(
+                                Some(&req_id),
+                                &format!("llm:{}", cfg.llm_model),
+                                summary_msg,
+                                None,
+                                None,
+                                0,
+                                None,
+                                LiveGameActions::default(),
+                            );
+                            guard.bump_ui_version();
+                        }
+                    }
+                    Err(err) => {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.radio_hub.mark_error(&req_id, err);
+                        guard.bump_ui_version();
+                    }
+                }
+            });
+        return Some(record);
+    }
+
+    None
 }

@@ -18,6 +18,19 @@ const MAX_READ_CHARS: usize = 4_000;
 /// Maximum note length written via `race_memory(action="note")`.
 const MAX_NOTE_CHARS: usize = 1_000;
 
+/// HTML comment delimiter marking the start of the AI-maintained Memory Bank inside `driver_profile.md`.
+/// Everything outside these markers is preserved verbatim so user manual notes are never clobbered.
+pub const AI_MEMORY_BANK_START: &str = "<!-- AI_MEMORY_BANK_START -->";
+
+/// HTML comment delimiter marking the end of the AI-maintained Memory Bank inside `driver_profile.md`.
+pub const AI_MEMORY_BANK_END: &str = "<!-- AI_MEMORY_BANK_END -->";
+
+/// Maximum Unicode characters allowed inside the AI-maintained Memory Bank section of `driver_profile.md`.
+pub const MAX_AI_MEMORY_BANK_CHARS: usize = 3_600;
+
+/// Maximum Unicode characters of `driver_profile.md` injected into the always-on hot memory prompt context.
+const HOT_PROFILE_SNIPPET_CHARS: usize = 1_200;
+
 /// Metadata for an installed engineer persona under `<export_dir>/personas/<id>/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonaMeta {
@@ -108,6 +121,8 @@ pub struct SessionMemorySnapshot {
     pub sc_periods: u8,
     pub vsc_periods: u8,
     pub red_flag_periods: u8,
+    #[serde(default)]
+    pub start_position: Option<u8>,
     pub final_position: Option<u8>,
     pub total_cars: Option<u8>,
     pub raw_archive_hint: Option<String>,
@@ -343,11 +358,11 @@ pub fn ensure_persona_memory_space(
         let now = Utc::now().to_rfc3339();
         let starter = if is_en {
             format!(
-                "---\npersona: {persona_id}\nscope: driver_profile\nupdated_utc: {now}\n---\n\n# Driver Profile & Preferences\n\n<!-- You can edit this file directly in Notepad / VS Code / Obsidian. The AI Race Engineer searches it on demand. -->\n"
+                "---\npersona: {persona_id}\nscope: driver_profile\nupdated_utc: {now}\n---\n\n# Driver Profile & Engineer Memory Bank\n\n<!-- Write any permanent personal notes above the AI_MEMORY_BANK_START marker — the AI will always preserve them. -->\n\n{AI_MEMORY_BANK_START}\n<!-- Automatically maintained by your AI Race Engineer after completed sessions (habits, preferences, memorable moments). -->\n{AI_MEMORY_BANK_END}\n"
             )
         } else {
             format!(
-                "---\npersona: {persona_id}\nscope: driver_profile\nupdated_utc: {now}\n---\n\n# 车手档案与偏好（角色专属记忆）\n\n<!-- 你可以直接用记事本 / VS Code / Obsidian 编辑本文件，AI 赛道工程师会按需检索这里的偏好与约定。 -->\n"
+                "---\npersona: {persona_id}\nscope: driver_profile\nupdated_utc: {now}\n---\n\n# 车手档案与工程师记忆库（角色专属）\n\n<!-- 在 AI_MEMORY_BANK_START 之前手写的个人备忘会被永久保留，AI 不会覆盖；下方区块会在每节有效比赛结束后由 AI 工程师自动精炼维护。 -->\n\n{AI_MEMORY_BANK_START}\n<!-- 每节有效比赛结束后，AI 工程师会自动整理驾驶习惯、调教策略偏好与重要回忆并更新到此处。 -->\n{AI_MEMORY_BANK_END}\n"
             )
         };
         fs::write(&profile, starter)
@@ -839,9 +854,21 @@ pub fn append_session_summary(
         None => "N/A".to_string(),
     };
 
-    let pos_str = match (snap.final_position, snap.total_cars) {
-        (Some(p), Some(t)) if p > 0 && t > 0 => format!("P{p}/{t}"),
-        (Some(p), _) if p > 0 => format!("P{p}"),
+    let pos_str = match (
+        snap.start_position.filter(|&p| p > 0),
+        snap.final_position.filter(|&p| p > 0),
+        snap.total_cars.filter(|&t| t > 0),
+    ) {
+        (Some(s), Some(f), Some(t)) => {
+            let delta = i16::from(s) - i16::from(f);
+            format!("P{s}→P{f}/{t} ({delta:+})")
+        }
+        (Some(s), Some(f), None) => {
+            let delta = i16::from(s) - i16::from(f);
+            format!("P{s}→P{f} ({delta:+})")
+        }
+        (None, Some(f), Some(t)) => format!("P{f}/{t}"),
+        (None, Some(f), None) => format!("P{f}"),
         _ => "N/A".to_string(),
     };
 
@@ -1103,6 +1130,466 @@ pub fn append_durable_note(
         file_ref,
         path: file_path.display().to_string(),
     })
+}
+
+fn strip_html_comment_lines(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let t = line.trim();
+            !(t.starts_with("<!--") && t.ends_with("-->"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn sanitize_ai_memory_bank_markdown(raw: &str) -> String {
+    let mut text = raw.trim().to_string();
+    // Unwrap ```markdown ... ``` or ``` ... ``` fences if the LLM wrapped its output.
+    if text.starts_with("```") {
+        if let Some(first_nl) = text.find('\n') {
+            text = text[first_nl + 1..].to_string();
+        }
+        if let Some(trimmed) = text.trim_end().strip_suffix("```") {
+            text = trimmed.to_string();
+        }
+    }
+    text = text
+        .replace(AI_MEMORY_BANK_START, "")
+        .replace(AI_MEMORY_BANK_END, "")
+        .trim()
+        .to_string();
+
+    if text.chars().count() > MAX_AI_MEMORY_BANK_CHARS {
+        text = text.chars().take(MAX_AI_MEMORY_BANK_CHARS).collect();
+        text = text.trim_end().to_string();
+    }
+    text
+}
+
+fn update_frontmatter_timestamp(raw: &str, now_iso: &str) -> String {
+    if !raw.starts_with("---\n") && !raw.starts_with("---\r\n") {
+        return raw.to_string();
+    }
+    let Some(end_idx) = raw[3..].find("\n---").map(|i| i + 3) else {
+        return raw.to_string();
+    };
+    let fm = &raw[..end_idx];
+    let rest = &raw[end_idx..];
+    let mut found = false;
+    let mut lines: Vec<String> = fm
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("updated_utc:") {
+                found = true;
+                format!("updated_utc: {now_iso}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        lines.push(format!("updated_utc: {now_iso}"));
+    }
+    format!("{}{rest}", lines.join("\n"))
+}
+
+/// Return `(modified_time, byte_len)` of a persona's `driver_profile.md` if it exists.
+pub fn driver_profile_file_stamp(
+    export_root: &Path,
+    persona_id: &str,
+) -> Option<(std::time::SystemTime, u64)> {
+    let safe_id = if is_valid_persona_id(persona_id) {
+        persona_id
+    } else {
+        DEFAULT_PERSONA_ID
+    };
+    let p = driver_profile_path(&persona_memory_dir(export_root, safe_id));
+    let meta = fs::metadata(p).ok()?;
+    let mtime = meta.modified().ok()?;
+    Some((mtime, meta.len()))
+}
+
+/// Read a persona's `driver_profile.md` split into `(manual_notes, ai_memory_bank)`.
+/// HTML comments and the top-level `# Title` heading are stripped so blank templates return `("", "")`.
+pub fn read_driver_profile_parts(export_root: &Path, persona_id: &str) -> (String, String) {
+    let safe_id = if is_valid_persona_id(persona_id) {
+        persona_id
+    } else {
+        DEFAULT_PERSONA_ID
+    };
+    let path = driver_profile_path(&persona_memory_dir(export_root, safe_id));
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return (String::new(), String::new());
+    };
+    let (_fm, body) = strip_frontmatter(&raw);
+
+    let strip_h1 = |s: &str| -> String {
+        s.lines()
+            .filter(|l| !l.trim_start().starts_with("# "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    if let Some(start_idx) = body.find(AI_MEMORY_BANK_START) {
+        let after_start = start_idx + AI_MEMORY_BANK_START.len();
+        if let Some(rel_end) = body[after_start..].find(AI_MEMORY_BANK_END) {
+            let end_idx = after_start + rel_end;
+            let before = &body[..start_idx];
+            let inside = &body[after_start..end_idx];
+            let after = &body[end_idx + AI_MEMORY_BANK_END.len()..];
+            let combined_manual = format!("{}\n{}", strip_h1(before), after);
+            return (
+                strip_html_comment_lines(&combined_manual),
+                strip_html_comment_lines(inside),
+            );
+        }
+    }
+
+    // Legacy v0.6.0 `driver_profile.md` without markers: treat all existing prose as preserved manual notes.
+    (strip_html_comment_lines(&strip_h1(body)), String::new())
+}
+
+/// Atomically replace ONLY the delimited AI Memory Bank section inside `driver_profile.md`,
+/// preserving all user manual notes outside `<!-- AI_MEMORY_BANK_START --> ... <!-- AI_MEMORY_BANK_END -->`.
+pub fn update_driver_profile_ai_section(
+    export_root: &Path,
+    persona_id: &str,
+    new_ai_markdown: &str,
+    is_en: bool,
+) -> Result<PathBuf, String> {
+    let safe_id = if is_valid_persona_id(persona_id) {
+        persona_id
+    } else {
+        DEFAULT_PERSONA_ID
+    };
+    let cleaned = sanitize_ai_memory_bank_markdown(new_ai_markdown);
+    if cleaned.is_empty() {
+        return Err("AI memory bank markdown content must not be empty.".to_string());
+    }
+    let mem_dir = ensure_persona_memory_space(export_root, safe_id, is_en)?;
+    let path = driver_profile_path(&mem_dir);
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let now = Utc::now().to_rfc3339();
+    let stamped = update_frontmatter_timestamp(&existing, &now);
+
+    let updated = if let Some(start_idx) = stamped.find(AI_MEMORY_BANK_START) {
+        let after_start = start_idx + AI_MEMORY_BANK_START.len();
+        if let Some(rel_end) = stamped[after_start..].find(AI_MEMORY_BANK_END) {
+            let end_idx = after_start + rel_end;
+            format!(
+                "{}{AI_MEMORY_BANK_START}\n{cleaned}\n{AI_MEMORY_BANK_END}{}",
+                &stamped[..start_idx],
+                &stamped[end_idx + AI_MEMORY_BANK_END.len()..]
+            )
+        } else {
+            format!(
+                "{}{AI_MEMORY_BANK_START}\n{cleaned}\n{AI_MEMORY_BANK_END}\n",
+                &stamped[..start_idx]
+            )
+        }
+    } else {
+        // Legacy file without markers: keep everything the user had verbatim, and append the AI block.
+        let mut base = stamped.trim_end().to_string();
+        if !base.is_empty() {
+            base.push_str("\n\n");
+        }
+        format!("{base}{AI_MEMORY_BANK_START}\n{cleaned}\n{AI_MEMORY_BANK_END}\n")
+    };
+
+    let tmp_path = path.with_extension("md.tmp");
+    fs::write(&tmp_path, updated.as_bytes())
+        .map_err(|e| format!("failed to write temp {}: {e}", tmp_path.display()))?;
+    fs::rename(&tmp_path, &path).or_else(|_| {
+        let res = fs::write(&path, updated.as_bytes())
+            .map_err(|e| format!("failed to update {}: {e}", path.display()));
+        let _ = fs::remove_file(&tmp_path);
+        res
+    })?;
+    Ok(path)
+}
+
+/// Build a compact always-on snippet of `driver_profile.md` (manual notes + AI memory bank)
+/// suitable for direct inclusion in the hot memory prompt context.
+pub fn render_driver_profile_hot_snippet(
+    export_root: &Path,
+    persona_id: &str,
+    max_chars: usize,
+) -> Option<String> {
+    let (manual, ai_bank) = read_driver_profile_parts(export_root, persona_id);
+    if manual.is_empty() && ai_bank.is_empty() {
+        return None;
+    }
+    let mut combined = String::new();
+    if !manual.is_empty() {
+        combined.push_str(&manual);
+    }
+    if !ai_bank.is_empty() {
+        if !combined.is_empty() {
+            combined.push_str("\n\n");
+        }
+        combined.push_str(&ai_bank);
+    }
+    let total = combined.chars().count();
+    if total <= max_chars {
+        Some(combined)
+    } else {
+        let mut truncated: String = combined.chars().take(max_chars.saturating_sub(1)).collect();
+        truncated.push('…');
+        Some(truncated)
+    }
+}
+
+/// Build the post-session reflection & cooldown-radio prompt asking the AI Engineer to:
+/// 1) Deliver a concise 1-2 sentence post-session radio reaction (tailored to start->finish position gain/loss), AND
+/// 2) Consolidate `driver_profile.md` (the engineer's long-term living memory bank) cleanly.
+#[allow(clippy::too_many_arguments)]
+pub fn build_post_session_reflection_prompt(
+    persona_display_name: &str,
+    persona_style_excerpt: &str,
+    existing_manual_notes: &str,
+    existing_ai_bank: &str,
+    snap: &SessionMemorySnapshot,
+    session_turns: &[HotRadioTurn],
+    request_id: Option<&str>,
+    is_en: bool,
+    for_cli_mcp: bool,
+) -> String {
+    let compounds_str = if snap.compound_stats.is_empty() {
+        "n/a".to_string()
+    } else {
+        snap.compound_stats
+            .iter()
+            .map(|c| {
+                let mut parts = Vec::new();
+                if let Some(w) = c.avg_wear_pct_per_lap {
+                    parts.push(format!("{w:.2}%/L wear"));
+                }
+                if let Some(t) = c.avg_core_temp_c {
+                    parts.push(format!("{t:.0}C"));
+                }
+                if let Some(p) = c.avg_hot_psi {
+                    parts.push(format!("{p:.1} psi"));
+                }
+                if parts.is_empty() {
+                    format!("{} {}L", c.compound, c.laps)
+                } else {
+                    format!("{} {}L ({})", c.compound, c.laps, parts.join(", "))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+
+    let best_lap_str = snap
+        .fastest_valid_lap_ms
+        .filter(|&ms| ms > 0)
+        .map(format_lap_time_ms)
+        .unwrap_or_else(|| "n/a".to_string());
+
+    let start_pos = snap.start_position.filter(|&p| p > 0);
+    let final_pos = snap.final_position.filter(|&p| p > 0);
+    let total_suffix = snap
+        .total_cars
+        .filter(|&n| n > 0)
+        .map(|n| format!("/{n}"))
+        .unwrap_or_default();
+
+    let pos_summary = match (start_pos, final_pos) {
+        (Some(s), Some(f)) => {
+            let delta = i16::from(s) - i16::from(f);
+            if is_en {
+                let delta_txt = if delta > 0 {
+                    format!("+{delta} places gained")
+                } else if delta < 0 {
+                    format!("{delta} places lost")
+                } else {
+                    "held grid position (0 change)".to_string()
+                };
+                format!("Start P{s} -> Finish P{f}{total_suffix} ({delta_txt})")
+            } else {
+                let delta_txt = if delta > 0 {
+                    format!("上升 {delta} 位")
+                } else if delta < 0 {
+                    format!("下滑 {} 位", -delta)
+                } else {
+                    "保持发车名次（±0）".to_string()
+                };
+                format!("发车 P{s} → 完赛 P{f}{total_suffix}（{delta_txt}）")
+            }
+        }
+        (None, Some(f)) => format!("P{f}{total_suffix}"),
+        (Some(s), None) => {
+            if is_en {
+                format!("Start P{s} -> Finish n/a")
+            } else {
+                format!("发车 P{s} → 完赛未知")
+            }
+        }
+        (None, None) => "n/a".to_string(),
+    };
+
+    let mut extra_metrics = Vec::new();
+    if snap.pit_stops > 0 {
+        extra_metrics.push(format!("Pit stops: {}", snap.pit_stops));
+    }
+    if snap.sc_periods > 0 || snap.vsc_periods > 0 || snap.red_flag_periods > 0 {
+        extra_metrics.push(format!(
+            "SC:{} VSC:{} RF:{}",
+            snap.sc_periods, snap.vsc_periods, snap.red_flag_periods
+        ));
+    }
+    if let Some(f) = snap.avg_fuel_kg_per_lap {
+        extra_metrics.push(format!("Avg Fuel: {f:.2} kg/L"));
+    }
+    if let Some(e) = snap.avg_ers_net_mj_per_lap {
+        extra_metrics.push(format!("Avg ERS Net: {e:+.2} MJ/L"));
+    }
+    let metrics_line = if extra_metrics.is_empty() {
+        "n/a".to_string()
+    } else {
+        extra_metrics.join(" | ")
+    };
+
+    let turns_block = if session_turns.is_empty() {
+        "(none)".to_string()
+    } else {
+        session_turns
+            .iter()
+            .rev()
+            .take(12)
+            .rev()
+            .map(|t| {
+                let lap_tag = if t.lap_num > 0 {
+                    format!("L{}", t.lap_num)
+                } else {
+                    t.source.clone()
+                };
+                format!(
+                    "- [{lap_tag}] Driver: {} | Engineer: {}",
+                    collapse_single_line(&t.driver, 120),
+                    collapse_single_line(&t.engineer, 160)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let style_line = if persona_style_excerpt.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nPersona ({persona_display_name}): {}\n",
+            collapse_single_line(persona_style_excerpt, 480)
+        )
+    };
+    let manual_block = if existing_manual_notes.trim().is_empty() {
+        "(none)".to_string()
+    } else {
+        existing_manual_notes.trim().to_string()
+    };
+    let old_bank_block = if existing_ai_bank.trim().is_empty() {
+        "(empty — first session)".to_string()
+    } else {
+        existing_ai_bank.trim().to_string()
+    };
+
+    if is_en {
+        let action_rule = if for_cli_mcp {
+            let req_hint = request_id
+                .map(|id| format!(" (request_id=\"{id}\")"))
+                .unwrap_or_default();
+            format!(
+                "Do BOTH steps in this turn:\n\
+                 1. Call `reply_to_radio`{req_hint} with a concise 1-2 sentence in-character cooldown-lap / post-session radio message reacting directly to the driver's start-to-finish position change ({pos_summary}) and session effort (no markdown/emoji; suitable for live F1 team radio TTS).\n\
+                 2. Call `race_memory` with `action: \"update_profile\"` and pass the complete consolidated Markdown Memory Bank in `note_text`."
+            )
+        } else {
+            format!(
+                "Return STRICT JSON ONLY (no markdown code fences, no extra prose) with these exact two keys:\n\
+                 {{\n\
+                   \"radio_reply\": \"1-2 concise in-character cooldown-lap sentences reacting directly to {pos_summary} and session result (plain spoken text, no markdown/emoji, max 240 chars)\",\n\
+                   \"memory_bank_markdown\": \"Complete consolidated 3-section Markdown for the AI Memory Bank\"\n\
+                 }}"
+            )
+        };
+        format!(
+            "[POST-SESSION COOLDOWN RADIO & MEMORY BANK UPDATE]{style_line}\n\
+             The session just finished! Give a quick pit-wall cooldown radio sign-off reacting to the driver's position gain/loss, AND consolidate your long-term Engineer Memory Bank (`driver_profile.md`).\n\n\
+             {action_rule}\n\n\
+             Memory Bank Rules (`memory_bank_markdown` / `note_text`):\n\
+             - Keep ONLY these 3 Markdown sections:\n\
+               ## Driving Style & Technical Habits\n\
+               ## Setup & Strategy Preferences\n\
+               ## Memorable Moments & Agreements\n\
+             - Merge & deduplicate new insights from this session with the existing AI Memory Bank. Drop stale/redundant bullets; keep concrete, durable facts (tyre wear habits, braking/temp tendencies, balance/pit preferences, memorable finishes/comebacks, or driver promises).\n\
+             - Do NOT repeat items already in Driver Manual Notes (preserved automatically outside the AI block).\n\
+             - Stay concise (total <= 1800 chars, ~3-6 crisp bullets per section).\n\n\
+             === Driver Manual Notes (preserved separately) ===\n\
+             {manual_block}\n\n\
+             === Existing AI Memory Bank ===\n\
+             {old_bank_block}\n\n\
+             === Just-Finished Session ===\n\
+             Track: {} | Session: {} | Position: {pos_summary} | Laps: {} | Best Valid: {best_lap_str}\n\
+             Weather: {} (Track {}C) | Tyres: {compounds_str}\n\
+             Race Notes: {metrics_line}\n\n\
+             === Session Radio Highlights ===\n\
+             {turns_block}",
+            snap.track_name,
+            snap.session_type,
+            snap.completed_laps,
+            snap.weather,
+            snap.track_temp_c
+        )
+    } else {
+        let action_rule = if for_cli_mcp {
+            let req_hint = request_id
+                .map(|id| format!("（request_id=\"{id}\"）"))
+                .unwrap_or_default();
+            format!(
+                "请在本轮同时完成以下两件事：\n\
+                 1. 调用 `reply_to_radio`{req_hint} 播报 1~2 句简短的赛后冷却圈电台总结（贴合角色口吻，重点围绕「{pos_summary}」的起跑与完赛名次变化给出夸奖/复盘/鼓励；纯口语无 Markdown、无 Emoji，适合直接语音播报）。\n\
+                 2. 调用 `race_memory`（`action: \"update_profile\"`），把整理后的完整三段式 Markdown 记忆库传入 `note_text`。"
+            )
+        } else {
+            format!(
+                "请严格只输出纯 JSON（不要加 ``` 代码块，不要有多余文字），必须包含以下两个字段：\n\
+                 {{\n\
+                   \"radio_reply\": \"1~2句贴合角色口吻的赛后冷却圈语音总结，重点回应「{pos_summary}」的位次变化与本场表现（纯口语、无Markdown/Emoji、120字以内）\",\n\
+                   \"memory_bank_markdown\": \"整理后的完整三段式 Markdown 记忆库正文\"\n\
+                 }}"
+            )
+        };
+        format!(
+            "[赛后冷却圈电台播报 & 长期记忆库整理]{style_line}\n\
+             刚结束一节比赛！请先给车手来一段简短的冲线后电台互动（按起跑和完赛名次差距夸奖、点评或安慰），同时以赛道工程师视角整洁维护长期记忆库（`driver_profile.md`）。\n\n\
+             {action_rule}\n\n\
+             记忆库维护规则（`memory_bank_markdown` / `note_text`）：\n\
+             - 严格保留并只使用以下 3 个二级标题：\n\
+               ## 车手驾驶习惯与技术特点\n\
+               ## 调教与策略偏好\n\
+               ## 重要回忆与约定\n\
+             - 将本节新观察与“现有 AI 记忆库”合并去重：精炼更新、淘汰过时或重复条目，保留真正有长期价值的内容（如胎耗/胎温特点、刹车或过弯习惯、转向/进站偏好、精彩超车逆转或遗憾失误、电台里的约定）。\n\
+             - 不要照抄“车手手写备忘”里已有的内容（手写区会被系统自动保留）。\n\
+             - 保持精炼耐读（全文 ≤ 1200 字，每个板块 3~6 条精简要点，可带简短赛道/日期标注，体现角色口吻但以客观事实为主）。\n\n\
+             === 车手手写备忘（系统自动保留，勿重复） ===\n\
+             {manual_block}\n\n\
+             === 现有 AI 记忆库 ===\n\
+             {old_bank_block}\n\n\
+             === 刚刚结束的节次 ===\n\
+             赛道：{} | 节次：{} | 名次变化：{pos_summary} | 完成圈数：{} | 最快有效圈：{best_lap_str}\n\
+             天气：{}（赛道 {}°C）| 轮胎：{compounds_str}\n\
+             赛事数据：{metrics_line}\n\n\
+             === 本节电台对话摘要 ===\n\
+             {turns_block}",
+            snap.track_name,
+            snap.session_type,
+            snap.completed_laps,
+            snap.weather,
+            snap.track_temp_c
+        )
+    }
 }
 
 fn collapse_single_line(text: &str, max_chars: usize) -> String {
@@ -1498,12 +1985,24 @@ pub fn build_hot_memory_context(
 
     if is_en {
         lines.push(format!(
-            "Memory Index [persona={persona_display_name} ({persona_id})]: driver_profile={driver_count}, track({track_label})={current_track_notes}, weekend({track_label})={current_weekend_entries}/{total_weekend_entries}, other_tracks=[{other_str}]. Use tool `race_memory` (index/search/read/note) ONLY when past sessions, setups, preferences, or prior agreements are needed."
+            "Memory Index [persona={persona_display_name} ({persona_id})]: driver_profile={driver_count}, track({track_label})={current_track_notes}, weekend({track_label})={current_weekend_entries}/{total_weekend_entries}, other_tracks=[{other_str}]. Use tool `race_memory` (index/search/read/note/update_profile) ONLY when past sessions, setups, preferences, or prior agreements are needed."
         ));
     } else {
         lines.push(format!(
-            "记忆索引 [角色={persona_display_name} ({persona_id})]: 车手档案={driver_count}条, 当前赛道({track_label})档案={current_track_notes}条, 本周末日志={current_weekend_entries}/{total_weekend_entries}条, 其他赛道=[{other_str}]。仅在需要回溯前序节次数据、历史调校/胎耗或之前约定时，按需调用 `race_memory` 工具（index/search/read/note）。"
+            "记忆索引 [角色={persona_display_name} ({persona_id})]: 车手记忆库={driver_count}条, 当前赛道({track_label})档案={current_track_notes}条, 本周末日志={current_weekend_entries}/{total_weekend_entries}条, 其他赛道=[{other_str}]。仅在需要回溯前序节次数据、历史调校/胎耗或之前约定时，按需调用 `race_memory` 工具（index/search/read/note/update_profile）。"
         ));
+    }
+
+    if let Some(profile_snippet) =
+        render_driver_profile_hot_snippet(export_root, persona_id, HOT_PROFILE_SNIPPET_CHARS)
+    {
+        let header = if is_en {
+            "Engineer Memory Bank (driver_profile.md):"
+        } else {
+            "工程师长期记忆库（driver_profile.md）："
+        };
+        lines.push(header.to_string());
+        lines.push(profile_snippet);
     }
 
     if !recent_turns.is_empty() {
@@ -1532,14 +2031,14 @@ pub fn build_hot_memory_context(
 pub fn race_memory_tool_schema() -> Value {
     json!({
         "name": "race_memory",
-        "description": "On-demand access to the active engineer persona's isolated local Markdown race memory (driver preferences, track baselines/notes, and race weekend session summaries & radio logs). Follow progressive disclosure: use `index` or `search` first to get concise hits with entry_id/file refs, then `read` only the specific item you need. Use `note` to save durable driver preferences or track insights (auto-deduplicated).",
+        "description": "On-demand access to the active engineer persona's isolated local Markdown race memory (driver memory bank / preferences, track baselines/notes, and race weekend session summaries & radio logs). Follow progressive disclosure: use `index` or `search` first to get concise hits with entry_id/file refs, then `read` only the specific item you need. Use `note` to append a durable note, or `update_profile` to replace/consolidate the AI-maintained Memory Bank inside driver_profile.md (preserving user manual notes).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["index", "search", "read", "note"],
-                    "description": "Operation: `index` (directory & counts), `search` (BM25 keyword search in EN/ZH), `read` (expand one entry_id or file_ref), or `note` (save a durable note)."
+                    "enum": ["index", "search", "read", "note", "update_profile"],
+                    "description": "Operation: `index` (directory & counts), `search` (BM25 keyword search in EN/ZH), `read` (expand one entry_id or file_ref), `note` (append a durable note), or `update_profile` (consolidate the AI Memory Bank inside driver_profile.md while preserving user manual notes)."
                 },
                 "query": {
                     "type": "string",
@@ -1903,8 +2402,23 @@ pub fn execute_race_memory_tool(
             )?;
             Ok(serde_json::to_value(res).unwrap_or_else(|_| json!({ "saved": true })))
         }
+        "update_profile" => {
+            let markdown = args["note_text"]
+                .as_str()
+                .or_else(|| args["content"].as_str())
+                .unwrap_or_default();
+            let path = update_driver_profile_ai_section(export_root, safe_id, markdown, is_en)?;
+            let (_, ai_bank) = read_driver_profile_parts(export_root, safe_id);
+            Ok(json!({
+                "updated": true,
+                "persona_id": safe_id,
+                "file_ref": "driver_profile",
+                "chars": ai_bank.chars().count(),
+                "path": path.display().to_string()
+            }))
+        }
         other => Err(format!(
-            "Unknown race_memory action `{other}`. Expected one of: index, search, read, note."
+            "Unknown race_memory action `{other}`. Expected one of: index, search, read, note, update_profile."
         )),
     }
 }

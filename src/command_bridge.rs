@@ -17,6 +17,12 @@ pub struct WheelPatch {
     pub fr: Option<f32>,
 }
 
+impl WheelPatch {
+    pub fn has_any(&self) -> bool {
+        self.rl.is_some() || self.rr.is_some() || self.fl.is_some() || self.fr.is_some()
+    }
+}
+
 /// Partial patch against `PacketCarSetupData`. Only specified fields are validated and changed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CarSetupPatch {
@@ -43,6 +49,33 @@ pub struct CarSetupPatch {
 }
 
 impl CarSetupPatch {
+    /// Returns true if any car setup field is populated in this patch.
+    pub fn has_any_field(&self) -> bool {
+        self.front_wing.is_some()
+            || self.rear_wing.is_some()
+            || self.on_throttle_diff_pct.is_some()
+            || self.off_throttle_diff_pct.is_some()
+            || self.front_camber.is_some()
+            || self.rear_camber.is_some()
+            || self.front_toe.is_some()
+            || self.rear_toe.is_some()
+            || self.front_suspension.is_some()
+            || self.rear_suspension.is_some()
+            || self.front_anti_roll_bar.is_some()
+            || self.rear_anti_roll_bar.is_some()
+            || self.front_ride_height.is_some()
+            || self.rear_ride_height.is_some()
+            || self.brake_pressure_pct.is_some()
+            || self.brake_bias_pct.is_some()
+            || self.engine_braking_pct.is_some()
+            || self
+                .tyre_pressure_psi
+                .as_ref()
+                .is_some_and(WheelPatch::has_any)
+            || self.ballast.is_some()
+            || self.fuel_load_kg.is_some()
+    }
+
     /// List garage-only fields that CANNOT be written into F1 25's Garage Car Setup screen automatically.
     pub fn garage_only_field_names(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
@@ -389,6 +422,35 @@ impl CommandBridge {
             self.persist(commands_dir)?;
         }
         Ok(changed)
+    }
+
+    pub fn mark_rejected(&mut self, command_id: &str, commands_dir: &Path) -> Result<bool, String> {
+        let mut changed = false;
+        for cmd in &mut self.commands {
+            if cmd.command_id == command_id {
+                cmd.status = CommandStatus::Rejected;
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist(commands_dir)?;
+        }
+        Ok(changed)
+    }
+
+    /// Returns the newest pending (staged/queued, error-free) AI command that contains a
+    /// non-empty `car_setup_patch`, used for live Current -> Suggested comparison in the Live tab.
+    pub fn latest_pending_car_setup_suggestion(&self) -> Option<&QueuedAiCommand> {
+        self.commands.iter().rev().find(|cmd| {
+            matches!(
+                cmd.status,
+                CommandStatus::StagedManualOrDll | CommandStatus::QueuedForEngineBridge
+            ) && cmd.validation_errors.is_empty()
+                && cmd
+                    .car_setup_patch
+                    .as_ref()
+                    .is_some_and(CarSetupPatch::has_any_field)
+        })
     }
 
     pub fn mark_all_applied(&mut self, commands_dir: &Path) -> Result<usize, String> {

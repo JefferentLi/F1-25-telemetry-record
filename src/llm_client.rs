@@ -101,7 +101,7 @@ pub fn build_engineer_chat_body_with_memory(
             "Action boundaries (BE ACCURATE in radio_reply — NEVER claim garage-only fields were auto-applied in-game):\n",
             "- AUTO-APPLIED ON TRACK via pit_strategy_patch: brake_bias_pct (50-70), diff_on_throttle_pct (10-100), diff_off_throttle_pct (10-100), target_fuel_mix (Lean|Standard|Rich|Max). Note: returning to the garage in Practice/Qualifying shows the saved garage preset.\n",
             "- AUTO-APPLIED AT RACE PIT STOP: target_tyre_compound (Soft|Medium|Hard|Inter|Wet), box_this_lap (true), next_tyre_pressure_psi ({rl,rr,fl,fr} 18-32), strategy_prompt_response (confirm|keep), and (Race sessions ONLY, NOT Practice/Qualifying) next_front_wing_action (up|down|balance) / next_front_wing_value (0-50).\n",
-            "- MANUAL IN GARAGE ONLY: car_setup_patch garage fields (front_wing, rear_wing, anti-roll bars, ride height, camber, toe, suspension, brake pressure, engine braking) CANNOT be written into F1 25's Garage Car Setup screen automatically; they are listed in Swofty's AI Commands tab for the driver to set manually in the garage. target_ers_deploy_mode is also advisory for the driver's wheel button."
+            "- MANUAL IN GARAGE ONLY: car_setup_patch garage fields (front_wing, rear_wing, anti-roll bars, ride height, camber, toe, suspension, brake pressure, engine braking, tyre_pressure_psi, ballast, fuel_load_kg) CANNOT be written into F1 25's Garage Car Setup screen automatically; they are displayed live side-by-side (Current -> Suggested) in Swofty's Live -> Active Car Setup card and AI Commands tab so the driver can copy them in the garage. Whenever you verbally recommend ANY car setup change, ALWAYS populate `car_setup_patch` with the exact target numeric values so the Live Car Setup panel updates immediately. target_ers_deploy_mode is also advisory for the driver's wheel button."
         )
     } else {
         "ADVISORY ONLY MODE: Do NOT trigger Box, MFD, or pit-stop execution. Set car_setup_patch: null, pit_strategy_patch: null, and run_game_commands: []. Convey recommendations verbally in radio_reply and detailed_notes only."
@@ -415,6 +415,122 @@ pub fn parse_llm_reply_json(raw: &str) -> Result<EngineerLlmReply, String> {
         run_game_commands: Vec::new(),
         memory_note: None,
     })
+}
+
+/// Structured output returned by a single post-session reflection API call:
+/// - `radio_reply`: concise 1-2 sentence cooldown-lap radio message reacting to grid-to-finish change.
+/// - `memory_bank_markdown`: consolidated 3-section Markdown for `driver_profile.md`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PostSessionReflectionReply {
+    #[serde(default)]
+    pub radio_reply: String,
+    #[serde(default)]
+    pub memory_bank_markdown: String,
+}
+
+/// Parse the JSON payload returned by `reflect_session_into_driver_profile`.
+/// Gracefully handles markdown code fences or fallback pure-Markdown output if a provider ignores JSON mode.
+pub fn parse_post_session_reflection_json(raw: &str) -> Result<PostSessionReflectionReply, String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(|s| s.trim().strip_suffix("```").unwrap_or(s).trim())
+        .unwrap_or(trimmed);
+
+    if let Ok(parsed) = serde_json::from_str::<PostSessionReflectionReply>(stripped)
+        && (!parsed.radio_reply.trim().is_empty() || !parsed.memory_bank_markdown.trim().is_empty())
+    {
+        return Ok(parsed);
+    }
+
+    if let (Some(start), Some(end)) = (stripped.find('{'), stripped.rfind('}'))
+        && end > start
+        && let Ok(parsed) =
+            serde_json::from_str::<PostSessionReflectionReply>(&stripped[start..=end])
+        && (!parsed.radio_reply.trim().is_empty() || !parsed.memory_bank_markdown.trim().is_empty())
+    {
+        return Ok(parsed);
+    }
+
+    // Fallback: if the model returned pure Markdown headings directly, still preserve the memory bank!
+    if stripped.contains("## ") {
+        return Ok(PostSessionReflectionReply {
+            radio_reply: String::new(),
+            memory_bank_markdown: stripped.to_string(),
+        });
+    }
+
+    Err(format!(
+        "Failed to parse post-session reflection JSON from LLM response: {}",
+        trimmed.chars().take(180).collect::<String>()
+    ))
+}
+
+/// Lightweight post-session API call (no `hotlap.csv`, no tool calls) that returns both
+/// a spoken cooldown-lap radio reaction and the consolidated `driver_profile.md` AI Memory Bank.
+pub fn reflect_session_into_driver_profile(
+    config: &AddonConfig,
+    prompt: &str,
+    is_en: bool,
+) -> Result<PostSessionReflectionReply, String> {
+    if config.llm_api_key.trim().is_empty() {
+        return Err("LLM API key is empty".to_string());
+    }
+    let endpoint = format!(
+        "{}/chat/completions",
+        config.llm_base_url.trim_end_matches('/')
+    );
+    let model = if config.llm_model.trim().is_empty() {
+        "deepseek-chat"
+    } else {
+        config.llm_model.trim()
+    };
+    let system_prompt = if is_en {
+        "You are a Formula 1 pit-wall race engineer wrapping up a finished session. \
+         Return STRICT JSON ONLY with keys `radio_reply` (concise 1-2 sentence spoken cooldown radio reacting to start->finish position change) \
+         and `memory_bank_markdown` (cleanly merged 3-section Markdown for your long-term driver memory bank)."
+    } else {
+        "你是一位 F1 维修墙赛道工程师，正在结束一节刚跑完的比赛。\
+         请严格只输出纯 JSON，包含两个字段：`radio_reply`（1~2句贴合角色口吻的赛后冷却圈口播电台，重点回应起跑与完赛位次变化）\
+         与 `memory_bank_markdown`（合并去重后的三段式 Markdown 长期记忆库正文）。"
+    };
+
+    let body = json!({
+        "model": model,
+        "temperature": 0.35,
+        "max_tokens": 1100,
+        "response_format": { "type": "json_object" },
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": prompt }
+        ]
+    });
+
+    let val = match post_chat_completion(&endpoint, &config.llm_api_key, &body) {
+        Ok(v) => v,
+        Err((status, err)) => {
+            // Some OpenAI-compatible gateways reject `response_format`; retry once without it on HTTP 400.
+            if status == Some(400) {
+                let mut fallback_body = body;
+                if let Some(obj) = fallback_body.as_object_mut() {
+                    obj.remove("response_format");
+                }
+                post_chat_completion(&endpoint, &config.llm_api_key, &fallback_body)
+                    .map_err(|(_, e)| e)?
+            } else {
+                return Err(err);
+            }
+        }
+    };
+
+    let raw_content = val["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| {
+            format!("Post-session reflection missing choices[0].message.content: {val}")
+        })?;
+
+    parse_post_session_reflection_json(raw_content)
 }
 
 /// Downsample `hotlap.csv` further if > 160 rows so DeepSeek radio replies stay fast (< 3s) and token-lean.

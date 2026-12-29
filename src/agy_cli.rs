@@ -437,6 +437,16 @@ fn run_worker_loop(rx: mpsc::Receiver<AgyWorkerMsg>, turn_timeout: Duration) {
             } => {
                 let desired_spec = AgyLaunchSpec::from_config(&cfg);
                 let provider = desired_spec.provider;
+                let is_post_session_debrief = source == "post_session:debrief";
+                let profile_ctx_before = if is_post_session_debrief {
+                    let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let export_root = cfg.effective_export_dir(&guard.data_dir);
+                    let pid = cfg.effective_persona_id().to_string();
+                    let stamp = crate::memory::driver_profile_file_stamp(&export_root, &pid);
+                    Some((export_root, pid, cfg.engineer_language == "en", stamp))
+                } else {
+                    None
+                };
 
                 let turn_outcome = if provider == CliProvider::Antigravity {
                     headless_spec = None;
@@ -569,20 +579,59 @@ fn run_worker_loop(rx: mpsc::Receiver<AgyWorkerMsg>, turn_timeout: Duration) {
                             replied
                         };
 
+                        // Fallback for post-session debrief: if the CLI didn't invoke
+                        // `race_memory(action="update_profile")` directly, persist any Markdown/JSON
+                        // returned in `turn.response_text` into `driver_profile.md`.
+                        let mut fallback_spoken_override: Option<String> = None;
+                        if let Some((export_root, pid, is_en, stamp_before)) = profile_ctx_before {
+                            let stamp_after =
+                                crate::memory::driver_profile_file_stamp(&export_root, &pid);
+                            if stamp_after == stamp_before
+                                && !turn.response_text.trim().is_empty()
+                                && let Ok(parsed) =
+                                    crate::llm_client::parse_post_session_reflection_json(
+                                        &turn.response_text,
+                                    )
+                            {
+                                if !parsed.memory_bank_markdown.trim().is_empty() {
+                                    let _ = crate::memory::update_driver_profile_ai_section(
+                                        &export_root,
+                                        &pid,
+                                        &parsed.memory_bank_markdown,
+                                        is_en,
+                                    );
+                                    let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.bump_ui_version();
+                                }
+                                if !parsed.radio_reply.trim().is_empty() {
+                                    fallback_spoken_override = Some(parsed.radio_reply);
+                                }
+                            }
+                        }
+
                         // Fallback: if the CLI agent replied in text without calling `reply_to_radio`,
                         // deliver its concise reply to F1 25 team radio automatically!
-                        if !already_replied && !turn.response_text.trim().is_empty() {
-                            let concise = sanitize_for_tts(&turn.response_text, 260);
-                            let _ = submit_external_radio_reply(
-                                &state,
-                                Some(&request_id),
-                                provider.responder_tag(),
-                                concise,
-                                Some(turn.response_text),
-                                None,
-                                None,
-                                Vec::new(),
-                            );
+                        if !already_replied {
+                            let spoken_src = fallback_spoken_override
+                                .as_deref()
+                                .unwrap_or(turn.response_text.as_str());
+                            if !spoken_src.trim().is_empty()
+                                && !(is_post_session_debrief
+                                    && fallback_spoken_override.is_none()
+                                    && spoken_src.contains("## "))
+                            {
+                                let concise = sanitize_for_tts(spoken_src, 260);
+                                let _ = submit_external_radio_reply(
+                                    &state,
+                                    Some(&request_id),
+                                    provider.responder_tag(),
+                                    concise,
+                                    Some(turn.response_text),
+                                    None,
+                                    None,
+                                    Vec::new(),
+                                );
+                            }
                         }
                     }
                     Err(err) => {
@@ -1191,7 +1240,7 @@ pub fn build_agy_radio_prompt_with_context(
             "2. Action boundaries (BE ACCURATE when speaking to the driver):\n",
             "   - AUTO-APPLIED ON TRACK via `reply_to_radio` (`pit_strategy_patch`) or `execute_mfd_command`: brake bias, on/off-throttle differential, fuel mix (note: returning to the garage in Practice/Qualifying shows the saved garage preset, not on-track MFD edits).\n",
             "   - AUTO-APPLIED AT RACE PIT STOP: next pit tyre compound, Box This Lap, next pit tyre pressures (`next_tyre_pressure_psi`), and front wing `up`/`down`/`balance` (Race sessions ONLY — Practice/Qualifying has no pit-stop wing voice command).\n",
-            "   - MANUAL IN GARAGE ONLY (NEVER claim these were auto-applied in-game!): `front_wing`, `rear_wing`, anti-roll bars, ride height, camber, toe, suspension, brake pressure, engine braking. Pass them via `car_setup_patch` inside `reply_to_radio` so they appear in Swofty's AI Commands tab, and explicitly tell the driver to apply them manually in the Garage Car Setup screen."
+            "   - MANUAL IN GARAGE ONLY (NEVER claim these were auto-applied in-game!): `front_wing`, `rear_wing`, anti-roll bars, ride height, camber, toe, suspension, brake pressure, engine braking, tyre pressures, ballast, fuel load. Whenever you suggest ANY car setup change, ALWAYS pass the exact target numeric values in `car_setup_patch` inside `reply_to_radio` (or `propose_setup_change`) so Swofty's Live -> Active Car Setup card immediately shows side-by-side Current -> Suggested diffs for the driver to apply manually in the garage."
         )
     } else {
         "2. ADVISORY ONLY: Do NOT call `execute_mfd_command` and do NOT include MFD/pit-execution patches or `run_game_commands` in `reply_to_radio` — state recommendations verbally only."

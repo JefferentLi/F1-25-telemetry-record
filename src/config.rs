@@ -436,6 +436,10 @@ pub struct AddonConfig {
     pub auto_strategy_on_weather: bool,
     /// Lookahead window in minutes for weather forecast early-warning alerts (`0` = live transitions only, max `30`, default `10`).
     pub auto_strategy_weather_lead_min: u8,
+    /// Trigger once before race start (pre-race grid/strategy screen or Formation Lap start) for a pre-race briefing.
+    pub auto_strategy_on_pre_race: bool,
+    /// Trigger one lap before the ideal pit stop window (plus final-call/missed-window recovery if skipped).
+    pub auto_strategy_on_pit_window: bool,
     /// Allow auto-strategy briefings to execute live MFD/pit/Box actions (`false` = advisory only).
     pub auto_strategy_allow_mfd_actions: bool,
 
@@ -448,6 +452,9 @@ pub struct AddonConfig {
     pub race_memory_enabled: bool,
     /// Automatically record session summaries, pit/MFD actions, and radio exchanges to Markdown.
     pub race_memory_auto_capture: bool,
+    /// After each completed session (>= 1 lap), let the AI Engineer deliver a cooldown-lap radio sign-off
+    /// (reacting to start-to-finish position change) and consolidate `driver_profile.md` (default `true`).
+    pub race_memory_auto_profile_reflection: bool,
 }
 
 impl Default for AddonConfig {
@@ -459,7 +466,7 @@ impl Default for AddonConfig {
             recent_laps_window: 5,
             hotlap_selection: HotlapSelectionMode::FastestValid,
             custom_export_dir: String::new(),
-            save_per_lap_csv: true,
+            save_per_lap_csv: false,
             mcp_http_enabled: true,
             mcp_http_port: 20779,
             watch_command_file: true,
@@ -506,12 +513,15 @@ impl Default for AddonConfig {
             auto_strategy_final_laps_count: 5,
             auto_strategy_on_weather: true,
             auto_strategy_weather_lead_min: 10,
+            auto_strategy_on_pre_race: true,
+            auto_strategy_on_pit_window: true,
             auto_strategy_allow_mfd_actions: false,
 
             persona_cards_enabled: false,
             active_persona_id: crate::memory::DEFAULT_PERSONA_ID.to_string(),
             race_memory_enabled: true,
             race_memory_auto_capture: true,
+            race_memory_auto_profile_reflection: true,
         }
     }
 }

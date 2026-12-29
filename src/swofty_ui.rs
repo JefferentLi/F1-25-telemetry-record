@@ -7,7 +7,8 @@ use crate::agy_cli::{
     check_cli_mcp_status, probe_cli_and_models, register_cli_mcp_and_permissions,
 };
 use crate::command_bridge::{
-    CommandBridge, CommandStatus, DiffCategory, classify_diff_field, poll_pending_command_file,
+    CarSetupPatch, CommandBridge, CommandStatus, DiffCategory, QueuedAiCommand, WheelPatch,
+    classify_diff_field, poll_pending_command_file,
 };
 use crate::config::{
     CliProvider, EngineerMode, EngineerStyle, HotlapSelectionMode, SamplingMode, SttProvider,
@@ -575,6 +576,561 @@ impl UiController {
     }
 }
 
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn fmt_delta_i16(cur: u8, sug: Option<u8>, unit: &str) -> String {
+    match sug {
+        Some(v) if v != cur => {
+            let d = v as i16 - cur as i16;
+            format!("{d:+}{unit}")
+        }
+        _ => "=".to_string(),
+    }
+}
+
+fn fmt_delta_f32(cur: f32, sug: Option<f32>, unit: &str, decimals: usize, tol: f32) -> String {
+    match sug {
+        Some(v) if (v - cur).abs() > tol => {
+            let d = v - cur;
+            format!("{d:+.decimals$}{unit}")
+        }
+        _ => "=".to_string(),
+    }
+}
+
+fn fmt_u8_pair_with_suggestion(
+    cur: (u8, u8),
+    sug: (Option<u8>, Option<u8>),
+    unit: &str,
+    zh: bool,
+    pending_fields: &mut usize,
+) -> String {
+    let cur_str = format!("{}{unit} / {}{unit}", cur.0, cur.1);
+    if sug.0.is_none() && sug.1.is_none() {
+        return cur_str;
+    }
+    let diff0 = sug.0.is_some_and(|v| v != cur.0);
+    let diff1 = sug.1.is_some_and(|v| v != cur.1);
+    *pending_fields += usize::from(diff0) + usize::from(diff1);
+    if !diff0 && !diff1 {
+        return format!("{cur_str}  {}", tr(zh, "✓ Matched", "✓ 已匹配"));
+    }
+    let t0 = sug.0.unwrap_or(cur.0);
+    let t1 = sug.1.unwrap_or(cur.1);
+    let d0 = fmt_delta_i16(cur.0, sug.0, unit);
+    let d1 = fmt_delta_i16(cur.1, sug.1, unit);
+    format!(
+        "{cur_str}  →  {} {t0}{unit} / {t1}{unit} ({d0} / {d1})",
+        tr(zh, "Rec", "建议")
+    )
+}
+
+fn fmt_f32_pair_with_suggestion(
+    cur: (f32, f32),
+    sug: (Option<f32>, Option<f32>),
+    unit: &str,
+    zh: bool,
+    pending_fields: &mut usize,
+) -> String {
+    const TOL: f32 = 0.005;
+    let cur_str = format!("{:.2}{unit} / {:.2}{unit}", cur.0, cur.1);
+    if sug.0.is_none() && sug.1.is_none() {
+        return cur_str;
+    }
+    let diff0 = sug.0.is_some_and(|v| (v - cur.0).abs() > TOL);
+    let diff1 = sug.1.is_some_and(|v| (v - cur.1).abs() > TOL);
+    *pending_fields += usize::from(diff0) + usize::from(diff1);
+    if !diff0 && !diff1 {
+        return format!("{cur_str}  {}", tr(zh, "✓ Matched", "✓ 已匹配"));
+    }
+    let t0 = sug.0.unwrap_or(cur.0);
+    let t1 = sug.1.unwrap_or(cur.1);
+    let d0 = fmt_delta_f32(cur.0, sug.0, unit, 2, TOL);
+    let d1 = fmt_delta_f32(cur.1, sug.1, unit, 2, TOL);
+    format!(
+        "{cur_str}  →  {} {t0:.2}{unit} / {t1:.2}{unit} ({d0} / {d1})",
+        tr(zh, "Rec", "建议")
+    )
+}
+
+fn fmt_brakes_with_suggestion(
+    cur: (u8, u8, u8),
+    sug: (Option<u8>, Option<u8>, Option<u8>),
+    zh: bool,
+    pending_fields: &mut usize,
+) -> String {
+    let cur_str = format!("{}% / {}% / {}%", cur.0, cur.1, cur.2);
+    if sug.0.is_none() && sug.1.is_none() && sug.2.is_none() {
+        return cur_str;
+    }
+    let diff0 = sug.0.is_some_and(|v| v != cur.0);
+    let diff1 = sug.1.is_some_and(|v| v != cur.1);
+    let diff2 = sug.2.is_some_and(|v| v != cur.2);
+    *pending_fields += usize::from(diff0) + usize::from(diff1) + usize::from(diff2);
+    if !diff0 && !diff1 && !diff2 {
+        return format!("{cur_str}  {}", tr(zh, "✓ Matched", "✓ 已匹配"));
+    }
+    let t0 = sug.0.unwrap_or(cur.0);
+    let t1 = sug.1.unwrap_or(cur.1);
+    let t2 = sug.2.unwrap_or(cur.2);
+    let d0 = fmt_delta_i16(cur.0, sug.0, "%");
+    let d1 = fmt_delta_i16(cur.1, sug.1, "%");
+    let d2 = fmt_delta_i16(cur.2, sug.2, "%");
+    format!(
+        "{cur_str}  →  {} {t0}% / {t1}% / {t2}% ({d0} / {d1} / {d2})",
+        tr(zh, "Rec", "建议")
+    )
+}
+
+fn fmt_tyre_psi_with_suggestion(
+    cur: [f32; 4], // [fl, fr, rl, rr]
+    sug: Option<&WheelPatch>,
+    zh: bool,
+    pending_fields: &mut usize,
+) -> String {
+    const TOL: f32 = 0.05;
+    let cur_str = format!(
+        "{:.1} / {:.1} / {:.1} / {:.1}",
+        cur[0], cur[1], cur[2], cur[3]
+    );
+    let Some(wp) = sug.filter(|w| w.has_any()) else {
+        return cur_str;
+    };
+    let opts = [wp.fl, wp.fr, wp.rl, wp.rr];
+    let mut diffs = 0usize;
+    let mut targets = cur;
+    for i in 0..4 {
+        if let Some(v) = opts[i] {
+            targets[i] = v;
+            if (v - cur[i]).abs() > TOL {
+                diffs += 1;
+            }
+        }
+    }
+    *pending_fields += diffs;
+    if diffs == 0 {
+        return format!("{cur_str}  {}", tr(zh, "✓ Matched", "✓ 已匹配"));
+    }
+    format!(
+        "{cur_str}  →  {} {:.1} / {:.1} / {:.1} / {:.1}",
+        tr(zh, "Rec", "建议"),
+        targets[0],
+        targets[1],
+        targets[2],
+        targets[3]
+    )
+}
+
+fn append_patch_only_rows(
+    facts: &mut Vec<Value>,
+    p: &CarSetupPatch,
+    zh: bool,
+    pending_fields: &mut usize,
+) {
+    fn push_u8_pair(
+        facts: &mut Vec<Value>,
+        pending_fields: &mut usize,
+        rec: &str,
+        label: &str,
+        pair: (Option<u8>, Option<u8>),
+        unit: &str,
+    ) {
+        if pair.0.is_some() || pair.1.is_some() {
+            *pending_fields += usize::from(pair.0.is_some()) + usize::from(pair.1.is_some());
+            let sa = pair
+                .0
+                .map(|v| format!("{v}{unit}"))
+                .unwrap_or_else(|| "-".into());
+            let sb = pair
+                .1
+                .map(|v| format!("{v}{unit}"))
+                .unwrap_or_else(|| "-".into());
+            facts.push(json!({ "label": label, "value": format!("{rec} {sa} / {sb}") }));
+        }
+    }
+    fn push_f32_pair(
+        facts: &mut Vec<Value>,
+        pending_fields: &mut usize,
+        rec: &str,
+        label: &str,
+        pair: (Option<f32>, Option<f32>),
+        unit: &str,
+    ) {
+        if pair.0.is_some() || pair.1.is_some() {
+            *pending_fields += usize::from(pair.0.is_some()) + usize::from(pair.1.is_some());
+            let sa = pair
+                .0
+                .map(|v| format!("{v:.2}{unit}"))
+                .unwrap_or_else(|| "-".into());
+            let sb = pair
+                .1
+                .map(|v| format!("{v:.2}{unit}"))
+                .unwrap_or_else(|| "-".into());
+            facts.push(json!({ "label": label, "value": format!("{rec} {sa} / {sb}") }));
+        }
+    }
+
+    let rec = tr(zh, "Rec", "建议");
+    push_u8_pair(
+        facts,
+        pending_fields,
+        rec,
+        tr(zh, "Wings (F / R)", "前后翼 (前 / 后)"),
+        (p.front_wing, p.rear_wing),
+        "",
+    );
+    push_u8_pair(
+        facts,
+        pending_fields,
+        rec,
+        tr(zh, "Diff (On / Off)", "差速器 (给油 / 收油)"),
+        (p.on_throttle_diff_pct, p.off_throttle_diff_pct),
+        "%",
+    );
+    push_f32_pair(
+        facts,
+        pending_fields,
+        rec,
+        tr(zh, "Camber (F / R)", "外倾角 (前 / 后)"),
+        (p.front_camber, p.rear_camber),
+        "°",
+    );
+    push_f32_pair(
+        facts,
+        pending_fields,
+        rec,
+        tr(zh, "Toe (F / R)", "前束角 (前 / 后)"),
+        (p.front_toe, p.rear_toe),
+        "°",
+    );
+    push_u8_pair(
+        facts,
+        pending_fields,
+        rec,
+        tr(zh, "Suspension (F / R)", "悬挂硬度 (前 / 后)"),
+        (p.front_suspension, p.rear_suspension),
+        "",
+    );
+    push_u8_pair(
+        facts,
+        pending_fields,
+        rec,
+        tr(zh, "ARB (F / R)", "防倾杆 (前 / 后)"),
+        (p.front_anti_roll_bar, p.rear_anti_roll_bar),
+        "",
+    );
+    push_u8_pair(
+        facts,
+        pending_fields,
+        rec,
+        tr(zh, "Ride Height (F / R)", "离地间隙 (前 / 后)"),
+        (p.front_ride_height, p.rear_ride_height),
+        "",
+    );
+    if p.brake_pressure_pct.is_some()
+        || p.brake_bias_pct.is_some()
+        || p.engine_braking_pct.is_some()
+    {
+        *pending_fields += usize::from(p.brake_pressure_pct.is_some())
+            + usize::from(p.brake_bias_pct.is_some())
+            + usize::from(p.engine_braking_pct.is_some());
+        let s0 = p
+            .brake_pressure_pct
+            .map(|v| format!("{v}%"))
+            .unwrap_or_else(|| "-".into());
+        let s1 = p
+            .brake_bias_pct
+            .map(|v| format!("{v}%"))
+            .unwrap_or_else(|| "-".into());
+        let s2 = p
+            .engine_braking_pct
+            .map(|v| format!("{v}%"))
+            .unwrap_or_else(|| "-".into());
+        facts.push(json!({
+            "label": tr(zh, "Brakes (Press / Bias / EB)", "刹车 (压力 / 平衡 / 引擎制动)"),
+            "value": format!("{rec} {s0} / {s1} / {s2}")
+        }));
+    }
+    if let Some(wp) = p.tyre_pressure_psi.as_ref().filter(|w| w.has_any()) {
+        *pending_fields += usize::from(wp.fl.is_some())
+            + usize::from(wp.fr.is_some())
+            + usize::from(wp.rl.is_some())
+            + usize::from(wp.rr.is_some());
+        let fmt_w = |o: Option<f32>| o.map(|v| format!("{v:.1}")).unwrap_or_else(|| "-".into());
+        facts.push(json!({
+            "label": tr(zh, "Tyre PSI (FL/FR/RL/RR)", "胎压 PSI (FL/FR/RL/RR)"),
+            "value": format!("{rec} {} / {} / {} / {}", fmt_w(wp.fl), fmt_w(wp.fr), fmt_w(wp.rl), fmt_w(wp.rr))
+        }));
+    }
+    if let Some(b) = p.ballast {
+        *pending_fields += 1;
+        facts.push(json!({
+            "label": tr(zh, "Ballast", "配重"),
+            "value": format!("{rec} {b}")
+        }));
+    }
+    if let Some(f) = p.fuel_load_kg {
+        *pending_fields += 1;
+        facts.push(json!({
+            "label": tr(zh, "Fuel Load", "载油量"),
+            "value": format!("{rec} {f:.1} kg")
+        }));
+    }
+}
+
+fn build_active_car_setup_card(guard: &AppState, zh: bool) -> Value {
+    let pending_cmd: Option<&QueuedAiCommand> =
+        guard.command_bridge.latest_pending_car_setup_suggestion();
+    let patch: Option<&CarSetupPatch> = pending_cmd.and_then(|cmd| cmd.car_setup_patch.as_ref());
+    let mut pending_fields = 0usize;
+
+    let setup_facts: Vec<Value> = match &guard.tracker.car_setup {
+        Some(s) => {
+            let mut rows = vec![
+                json!({
+                    "label": tr(zh, "Wings (F / R)", "前后翼 (前 / 后)"),
+                    "value": fmt_u8_pair_with_suggestion(
+                        (s.front_wing, s.rear_wing),
+                        (patch.and_then(|p| p.front_wing), patch.and_then(|p| p.rear_wing)),
+                        "",
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+                json!({
+                    "label": tr(zh, "Diff (On / Off)", "差速器 (给油 / 收油)"),
+                    "value": fmt_u8_pair_with_suggestion(
+                        (s.on_throttle_diff_pct, s.off_throttle_diff_pct),
+                        (
+                            patch.and_then(|p| p.on_throttle_diff_pct),
+                            patch.and_then(|p| p.off_throttle_diff_pct),
+                        ),
+                        "%",
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+                json!({
+                    "label": tr(zh, "Camber (F / R)", "外倾角 (前 / 后)"),
+                    "value": fmt_f32_pair_with_suggestion(
+                        (s.front_camber, s.rear_camber),
+                        (patch.and_then(|p| p.front_camber), patch.and_then(|p| p.rear_camber)),
+                        "°",
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+                json!({
+                    "label": tr(zh, "Toe (F / R)", "前束角 (前 / 后)"),
+                    "value": fmt_f32_pair_with_suggestion(
+                        (s.front_toe, s.rear_toe),
+                        (patch.and_then(|p| p.front_toe), patch.and_then(|p| p.rear_toe)),
+                        "°",
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+                json!({
+                    "label": tr(zh, "Suspension (F / R)", "悬挂硬度 (前 / 后)"),
+                    "value": fmt_u8_pair_with_suggestion(
+                        (s.front_suspension, s.rear_suspension),
+                        (
+                            patch.and_then(|p| p.front_suspension),
+                            patch.and_then(|p| p.rear_suspension),
+                        ),
+                        "",
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+                json!({
+                    "label": tr(zh, "ARB (F / R)", "防倾杆 (前 / 后)"),
+                    "value": fmt_u8_pair_with_suggestion(
+                        (s.front_anti_roll_bar, s.rear_anti_roll_bar),
+                        (
+                            patch.and_then(|p| p.front_anti_roll_bar),
+                            patch.and_then(|p| p.rear_anti_roll_bar),
+                        ),
+                        "",
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+                json!({
+                    "label": tr(zh, "Ride Height (F / R)", "离地间隙 (前 / 后)"),
+                    "value": fmt_u8_pair_with_suggestion(
+                        (s.front_ride_height, s.rear_ride_height),
+                        (
+                            patch.and_then(|p| p.front_ride_height),
+                            patch.and_then(|p| p.rear_ride_height),
+                        ),
+                        "",
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+                json!({
+                    "label": tr(zh, "Brakes (Press / Bias / EB)", "刹车 (压力 / 平衡 / 引擎制动)"),
+                    "value": fmt_brakes_with_suggestion(
+                        (s.brake_pressure_pct, s.brake_bias_pct, s.engine_braking_pct),
+                        (
+                            patch.and_then(|p| p.brake_pressure_pct),
+                            patch.and_then(|p| p.brake_bias_pct),
+                            patch.and_then(|p| p.engine_braking_pct),
+                        ),
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+                json!({
+                    "label": tr(zh, "Tyre PSI (FL/FR/RL/RR)", "胎压 PSI (FL/FR/RL/RR)"),
+                    "value": fmt_tyre_psi_with_suggestion(
+                        [
+                            s.tyre_pressure_psi.fl,
+                            s.tyre_pressure_psi.fr,
+                            s.tyre_pressure_psi.rl,
+                            s.tyre_pressure_psi.rr,
+                        ],
+                        patch.and_then(|p| p.tyre_pressure_psi.as_ref()),
+                        zh,
+                        &mut pending_fields,
+                    )
+                }),
+            ];
+            if let Some(b) = patch.and_then(|p| p.ballast) {
+                let val = if b == s.ballast {
+                    format!("{}  {}", s.ballast, tr(zh, "✓ Matched", "✓ 已匹配"))
+                } else {
+                    pending_fields += 1;
+                    format!(
+                        "{}  →  {} {} ({:+})",
+                        s.ballast,
+                        tr(zh, "Rec", "建议"),
+                        b,
+                        b as i16 - s.ballast as i16
+                    )
+                };
+                rows.push(json!({ "label": tr(zh, "Ballast", "配重"), "value": val }));
+            }
+            if let Some(f) = patch.and_then(|p| p.fuel_load_kg) {
+                let val = if (f - s.fuel_load_kg).abs() <= 0.05 {
+                    format!(
+                        "{:.1} kg  {}",
+                        s.fuel_load_kg,
+                        tr(zh, "✓ Matched", "✓ 已匹配")
+                    )
+                } else {
+                    pending_fields += 1;
+                    format!(
+                        "{:.1} kg  →  {} {:.1} kg ({:+.1} kg)",
+                        s.fuel_load_kg,
+                        tr(zh, "Rec", "建议"),
+                        f,
+                        f - s.fuel_load_kg
+                    )
+                };
+                rows.push(json!({ "label": tr(zh, "Fuel Load", "载油量"), "value": val }));
+            }
+            rows
+        }
+        None => {
+            let mut rows = vec![json!({
+                "label": tr(zh, "Car Setup", "车辆调教"),
+                "value": tr(
+                    zh,
+                    "Waiting for PacketCarSetupData (enter track or garage in F1 25)",
+                    "等待车辆调教数据包（请在 F1 25 中进入赛道或车库）"
+                )
+            })];
+            if let Some(p) = patch {
+                append_patch_only_rows(&mut rows, p, zh, &mut pending_fields);
+            }
+            rows
+        }
+    };
+
+    let mut card_blocks = vec![json!({ "facts": setup_facts })];
+    let card_title = tr(
+        zh,
+        "Active Car Setup (PacketCarSetupData)",
+        "当前车辆调教 (PacketCarSetupData)",
+    );
+
+    if let Some(cmd) = pending_cmd {
+        let pill = if pending_fields == 0 {
+            json!({
+                "text": tr(zh, "AI Setup Matched ✓", "AI 建议已全部匹配 ✓"),
+                "tone": "good",
+                "dot": true
+            })
+        } else {
+            json!({
+                "text": if zh {
+                    format!("AI 改车建议 · {pending_fields} 项待调")
+                } else {
+                    format!("AI Setup · {pending_fields} to adjust")
+                },
+                "tone": "warn",
+                "dot": true
+            })
+        };
+
+        if !cmd.reason.trim().is_empty() {
+            let summary = truncate_chars(&cmd.reason, 160);
+            card_blocks.push(json!({
+                "text": {
+                    "text": if zh {
+                        format!("AI 改车说明（{}）：{summary}", cmd.source)
+                    } else {
+                        format!("AI Setup Advice ({}): {summary}", cmd.source)
+                    },
+                    "tone": if pending_fields == 0 { "good" } else { "accent" }
+                }
+            }));
+        }
+        card_blocks.push(json!({
+            "buttons": [
+                {
+                    "id": format!("apply_cmd:{}", cmd.command_id),
+                    "label": tr(zh, "Mark Applied", "标记已应用"),
+                    "icon": "circle-check",
+                    "style": "primary"
+                },
+                {
+                    "id": format!("dismiss_cmd:{}", cmd.command_id),
+                    "label": tr(zh, "Dismiss", "忽略建议"),
+                    "icon": "eraser"
+                }
+            ]
+        }));
+
+        json!({
+            "card": {
+                "title": card_title,
+                "pills": [pill],
+                "blocks": card_blocks
+            }
+        })
+    } else {
+        json!({
+            "card": {
+                "title": card_title,
+                "blocks": card_blocks
+            }
+        })
+    }
+}
+
 fn build_live_tab(guard: &AppState, zh: bool) -> Vec<Value> {
     let lap_num = guard
         .tracker
@@ -755,27 +1311,7 @@ fn build_live_tab(guard: &AppState, zh: bool) -> Vec<Value> {
         })
         .collect();
 
-    let setup_facts: Vec<Value> = match &guard.tracker.car_setup {
-        Some(s) => vec![
-            json!({ "label": tr(zh, "Wings (F / R)", "前后翼 (前 / 后)"), "value": format!("{} / {}", s.front_wing, s.rear_wing) }),
-            json!({ "label": tr(zh, "Diff (On / Off)", "差速器 (给油 / 收油)"), "value": format!("{}% / {}%", s.on_throttle_diff_pct, s.off_throttle_diff_pct) }),
-            json!({ "label": tr(zh, "Camber (F / R)", "外倾角 (前 / 后)"), "value": format!("{:.2}° / {:.2}°", s.front_camber, s.rear_camber) }),
-            json!({ "label": tr(zh, "Toe (F / R)", "前束角 (前 / 后)"), "value": format!("{:.2}° / {:.2}°", s.front_toe, s.rear_toe) }),
-            json!({ "label": tr(zh, "Suspension (F / R)", "悬挂硬度 (前 / 后)"), "value": format!("{} / {}", s.front_suspension, s.rear_suspension) }),
-            json!({ "label": tr(zh, "ARB (F / R)", "防倾杆 (前 / 后)"), "value": format!("{} / {}", s.front_anti_roll_bar, s.rear_anti_roll_bar) }),
-            json!({ "label": tr(zh, "Ride Height (F / R)", "离地间隙 (前 / 后)"), "value": format!("{} / {}", s.front_ride_height, s.rear_ride_height) }),
-            json!({ "label": tr(zh, "Brakes (Press / Bias / EB)", "刹车 (压力 / 平衡 / 引擎制动)"), "value": format!("{}% / {}% / {}%", s.brake_pressure_pct, s.brake_bias_pct, s.engine_braking_pct) }),
-            json!({ "label": tr(zh, "Tyre PSI (FL/FR/RL/RR)", "胎压 PSI (FL/FR/RL/RR)"), "value": format!("{:.1} / {:.1} / {:.1} / {:.1}", s.tyre_pressure_psi.fl, s.tyre_pressure_psi.fr, s.tyre_pressure_psi.rl, s.tyre_pressure_psi.rr) }),
-        ],
-        None => vec![json!({
-            "label": tr(zh, "Car Setup", "车辆调教"),
-            "value": tr(
-                zh,
-                "Waiting for PacketCarSetupData (enter track or garage in F1 25)",
-                "等待车辆调教数据包（请在 F1 25 中进入赛道或车库）"
-            )
-        })],
-    };
+    let setup_card = build_active_car_setup_card(guard, zh);
 
     let grid = json!({
         "grid": {
@@ -787,12 +1323,7 @@ fn build_live_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                         "blocks": [{ "meters": meters }]
                     }
                 },
-                {
-                    "card": {
-                        "title": tr(zh, "Active Car Setup (PacketCarSetupData)", "当前车辆调教 (PacketCarSetupData)"),
-                        "blocks": [{ "facts": setup_facts }]
-                    }
-                }
+                setup_card
             ]
         }
     });
@@ -1685,7 +2216,7 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                                 "id": "save_per_lap_csv",
                                 "label": tr(zh, "Archive Individual Per-Lap CSVs", "归档每一圈的独立 CSV"),
                                 "value": cfg.save_per_lap_csv,
-                                "help": tr(zh, "Also save sessions/<session>/laps/lap_XX.csv for every completed lap.", "同时将每圈明细保存至 sessions/<session>/laps/lap_XX.csv。")
+                                "help": tr(zh, "Off by default to save disk space (does NOT affect AI Engineer, MCP lap queries, or Race Memory). Enable only if you want raw sessions/<session>/laps/lap_XX.csv files for offline plotting.", "默认关闭以节省硬盘空间（完全不影响 AI 工程师、MCP 查圈或赛事记忆）。仅在需要离线逐圈画图复盘时开启保存 sessions/<session>/laps/lap_XX.csv。")
                             }
                         },
                         {
@@ -1968,6 +2499,18 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                 zh,
                 "Automatically appends compact Markdown session summaries (0 LLM cost) and radio/MFD logs into memory.",
                 "在赛段结束或切换时自动生成精简 Markdown 总结（零额外 LLM 消耗），并记录关键电台与 MFD 操作。"
+            )
+        }
+    }));
+    persona_form_fields.push(json!({
+        "toggle": {
+            "id": "race_memory_auto_profile_reflection",
+            "label": tr(zh, "Post-Session Cooldown Radio & AI Memory Bank (driver_profile.md)", "完赛后冷却圈语音点评 & AI 自动维护记忆库（driver_profile.md）"),
+            "value": cfg.race_memory_auto_profile_reflection,
+            "help": tr(
+                zh,
+                "After each completed session (>= 1 lap), the AI Engineer delivers a brief cooldown-lap radio reaction based on start-to-finish position change and consolidates driver_profile.md while preserving your manual notes.",
+                "每节有效比赛（≥1 圈）结束后，AI 工程师会根据起跑与完赛位次差距播报简短的冷却圈语音点评，同时自动去重整理 driver_profile.md 长期记忆库（永久保留你的手写备忘）。"
             )
         }
     }));
@@ -2779,6 +3322,22 @@ fn build_settings_tab(guard: &AppState, zh: bool) -> Vec<Value> {
                         },
                         {
                             "toggle": {
+                                "id": "auto_strategy_on_pre_race",
+                                "label": tr(zh, "Pre-Race Strategy Briefing (Grid / Formation Lap)", "赛前策略汇报（发车格 / 暖胎圈）"),
+                                "value": cfg.auto_strategy_on_pre_race,
+                                "help": tr(zh, "Automatically delivers a pre-race briefing once per race: immediately on the pre-race strategy/grid screen (formation lap off) or as soon as the formation lap starts (formation lap on).", "每场正赛开始前自动触发一次赛前汇报：未开暖胎圈时在发车前策略/发车格界面立刻播报；开启暖胎圈时在进入暖胎圈瞬间立刻播报。")
+                            }
+                        },
+                        {
+                            "toggle": {
+                                "id": "auto_strategy_on_pit_window",
+                                "label": tr(zh, "Pre-Pit-Window & Missed-Window Reminder", "进站窗口前一圈及错过窗口提醒"),
+                                "value": cfg.auto_strategy_on_pit_window,
+                                "help": tr(zh, "Reminds 1 lap before the live ideal pit lap (re-arms if strategy shifts ≥2 laps or after pitting for multi-stop races), and gives a single final-call / recovery alert if you stay out past the ideal window.", "在当前策略理想进站圈的前 1 圈自动提醒（若策略变动 ≥2 圈或多停进站后会自动重整下一停）；若错过理想进站圈仍未进站，仅在最后窗口追加一次提醒。")
+                            }
+                        },
+                        {
+                            "toggle": {
                                 "id": "auto_strategy_allow_mfd_actions",
                                 "label": tr(zh, "Allow MFD / Pit Actions in Auto Strategy", "允许自动策略执行 MFD / 进站操作"),
                                 "value": cfg.auto_strategy_allow_mfd_actions,
@@ -2865,8 +3424,18 @@ fn build_radio_tab(guard: &AppState, zh: bool) -> Vec<Value> {
         };
         if zh {
             format!(
-                "开启 · 每 {} 圈 · 安全车:{} · 红旗:{} · 天气:{} · 车损:{} (≥{}%) · 尾声:{} ({}圈) · MFD:{}",
+                "开启 · 每 {} 圈 · 赛前:{} · 进站:{} · 安全车:{} · 红旗:{} · 天气:{} · 车损:{} (≥{}%) · 尾声:{} ({}圈) · MFD:{}",
                 cfg.auto_strategy_lap_interval,
+                if cfg.auto_strategy_on_pre_race {
+                    on_txt
+                } else {
+                    off_txt
+                },
+                if cfg.auto_strategy_on_pit_window {
+                    on_txt
+                } else {
+                    off_txt
+                },
                 if cfg.auto_strategy_on_safety_car {
                     on_txt
                 } else {
@@ -2898,8 +3467,18 @@ fn build_radio_tab(guard: &AppState, zh: bool) -> Vec<Value> {
             )
         } else {
             format!(
-                "ON · Every {}L · SC:{} · RF:{} · Wx:{} · Dmg:{} (≥{}%) · Final:{} ({}L) · MFD:{}",
+                "ON · Every {}L · Pre:{} · Pit:{} · SC:{} · RF:{} · Wx:{} · Dmg:{} (≥{}%) · Final:{} ({}L) · MFD:{}",
                 cfg.auto_strategy_lap_interval,
+                if cfg.auto_strategy_on_pre_race {
+                    on_txt
+                } else {
+                    off_txt
+                },
+                if cfg.auto_strategy_on_pit_window {
+                    on_txt
+                } else {
+                    off_txt
+                },
                 if cfg.auto_strategy_on_safety_car {
                     on_txt
                 } else {
@@ -3273,6 +3852,9 @@ fn apply_persona_memory_settings_submit(
     if let Some(b) = values["race_memory_auto_capture"].as_bool() {
         guard.config.race_memory_auto_capture = b;
     }
+    if let Some(b) = values["race_memory_auto_profile_reflection"].as_bool() {
+        guard.config.race_memory_auto_profile_reflection = b;
+    }
 
     guard.config.sanitize();
     let cfg = guard.config.clone();
@@ -3552,6 +4134,12 @@ fn apply_auto_strategy_settings_submit(
     if let Some(n) = json_as_u64(&values["auto_strategy_weather_lead_min"]) {
         cfg.auto_strategy_weather_lead_min = n.clamp(0, 30) as u8;
     }
+    if let Some(b) = values["auto_strategy_on_pre_race"].as_bool() {
+        cfg.auto_strategy_on_pre_race = b;
+    }
+    if let Some(b) = values["auto_strategy_on_pit_window"].as_bool() {
+        cfg.auto_strategy_on_pit_window = b;
+    }
     if let Some(b) = values["auto_strategy_allow_mfd_actions"].as_bool() {
         cfg.auto_strategy_allow_mfd_actions = b;
     }
@@ -3654,6 +4242,20 @@ fn handle_click(state: &Arc<Mutex<AppState>>, click_id: &str, zh: bool) -> Resul
                 format!("已将指令 {cmd_id} 标记为已应用。")
             } else {
                 format!("Marked command {cmd_id} as applied.")
+            }
+        }));
+    }
+
+    if let Some(cmd_id) = click_id.strip_prefix("dismiss_cmd:") {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let commands_dir = guard.config.commands_dir(&guard.data_dir);
+        guard.command_bridge.mark_rejected(cmd_id, &commands_dir)?;
+        guard.bump_ui_version();
+        return Ok(json!({
+            "notice": if zh {
+                format!("已忽略改车建议 {cmd_id}。")
+            } else {
+                format!("Dismissed setup suggestion {cmd_id}.")
             }
         }));
     }

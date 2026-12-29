@@ -6388,6 +6388,7 @@ fn test_persona_scoped_race_memory_capture_bm25_search_and_mcp() {
             sc_periods: 0,
             vsc_periods: 0,
             red_flag_periods: 0,
+            start_position: None,
             final_position: Some(3),
             total_cars: Some(20),
             raw_archive_hint: Some("sessions/2026-12-28_silverstone_FP2/".to_string()),
@@ -6942,4 +6943,889 @@ fn test_swofty_launcher_locale_auto_follow_zh_and_en() {
     assert!(ui.check_language_changed(&shared));
 
     let _ = std::fs::remove_dir_all(&swofty_root);
+}
+
+#[test]
+fn test_live_tab_active_car_setup_recommendations_and_matching() {
+    use std::sync::{Arc, Mutex};
+
+    use f1_ai_engineer::command_bridge::{AiCommandRequest, CarSetupPatch, WheelPatch};
+    use f1_ai_engineer::protocol::types::{CarSetupSnapshot, WheelValues};
+    use f1_ai_engineer::state::AppState;
+    use f1_ai_engineer::swofty_ui::UiController;
+
+    let swofty_root = std::env::temp_dir().join(format!(
+        "f1_25_live_setup_rec_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let addon_data_dir = swofty_root
+        .join("addon-data")
+        .join("tasteroid.ai-engineer-telemetry");
+    let cache_dir = swofty_root.join("cache");
+    std::fs::create_dir_all(&addon_data_dir).unwrap();
+    std::fs::create_dir_all(&cache_dir).unwrap();
+
+    let cfg = AddonConfig::default();
+    let shared = Arc::new(Mutex::new(AppState::new(
+        addon_data_dir.clone(),
+        cache_dir.clone(),
+        cfg,
+    )));
+    let mut ui = UiController::default();
+
+    // 1. Before any UDP CarSetup packet, an AI suggestion still shows proposed values cleanly.
+    let cmd_id_1 = {
+        let mut g = shared.lock().unwrap();
+        let commands_dir = g.config.commands_dir(&g.data_dir);
+        let rec = g
+            .command_bridge
+            .submit_with_bridge_hint(
+                AiCommandRequest {
+                    schema_version: 1,
+                    command_id: None,
+                    source: "llm:deepseek-chat".to_string(),
+                    created_at_utc: None,
+                    apply_mode: "next_garage_or_pit".to_string(),
+                    reason: "Add front wing and soften front ARB to cure mid-corner understeer."
+                        .to_string(),
+                    car_setup_patch: Some(CarSetupPatch {
+                        front_wing: Some(36),
+                        rear_wing: Some(30),
+                        front_anti_roll_bar: Some(6),
+                        brake_bias_pct: Some(54),
+                        tyre_pressure_psi: Some(WheelPatch {
+                            fl: Some(23.5),
+                            fr: Some(23.5),
+                            rl: None,
+                            rr: None,
+                        }),
+                        ..Default::default()
+                    }),
+                    pit_strategy_patch: None,
+                },
+                None,
+                &commands_dir,
+                false,
+            )
+            .unwrap();
+        rec.command_id
+    };
+
+    let view_no_udp = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(view_no_udp.contains("AI Setup · 6 to adjust"));
+    assert!(view_no_udp.contains("Rec 36 / 30"));
+    assert!(view_no_udp.contains("Rec 6 / -"));
+    assert!(view_no_udp.contains(&format!("apply_cmd:{cmd_id_1}")));
+    assert!(view_no_udp.contains(&format!("dismiss_cmd:{cmd_id_1}")));
+
+    // 2. Populate live CarSetupSnapshot -> Current -> Rec side-by-side diffs appear (EN & ZH).
+    {
+        let mut g = shared.lock().unwrap();
+        g.tracker.car_setup = Some(CarSetupSnapshot {
+            front_wing: 32,
+            rear_wing: 28,
+            on_throttle_diff_pct: 55,
+            off_throttle_diff_pct: 50,
+            front_camber: -2.5,
+            rear_camber: -1.0,
+            front_toe: 0.05,
+            rear_toe: 0.20,
+            front_suspension: 35,
+            rear_suspension: 12,
+            front_anti_roll_bar: 10,
+            rear_anti_roll_bar: 8,
+            front_ride_height: 22,
+            rear_ride_height: 48,
+            brake_pressure_pct: 100,
+            brake_bias_pct: 56,
+            engine_braking_pct: 50,
+            tyre_pressure_psi: WheelValues {
+                rl: 21.0,
+                rr: 21.0,
+                fl: 23.0,
+                fr: 23.0,
+            },
+            ballast: 0,
+            fuel_load_kg: 15.0,
+            next_front_wing_value: 32.0,
+        });
+    }
+
+    let view_en = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(view_en.contains("AI Setup · 6 to adjust"));
+    assert!(view_en.contains("32 / 28  →  Rec 36 / 30 (+4 / +2)"));
+    assert!(view_en.contains("10 / 8  →  Rec 6 / 8 (-4 / =)"));
+    assert!(view_en.contains("100% / 56% / 50%  →  Rec 100% / 54% / 50% (= / -2% / =)"));
+    assert!(view_en.contains("23.0 / 23.0 / 21.0 / 21.0  →  Rec 23.5 / 23.5 / 21.0 / 21.0"));
+    assert!(view_en.contains("AI Setup Advice (llm:deepseek-chat)"));
+
+    // Switch Swofty Launcher config to Simplified Chinese -> verify Chinese labels & pills
+    let launcher_cfg_path = swofty_root.join("config.json");
+    std::fs::write(&launcher_cfg_path, r#"{ "language": "zh-CN" }"#).unwrap();
+    let view_zh = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(view_zh.contains("AI 改车建议 · 6 项待调"));
+    assert!(view_zh.contains("32 / 28  →  建议 36 / 30 (+4 / +2)"));
+    assert!(view_zh.contains("AI 改车说明（llm:deepseek-chat）"));
+    assert!(view_zh.contains("标记已应用"));
+    assert!(view_zh.contains("忽略建议"));
+
+    // 3. Player adjusts all sliders in F1 25 garage to match -> card flips to Matched ✓
+    {
+        let mut g = shared.lock().unwrap();
+        let s = g.tracker.car_setup.as_mut().unwrap();
+        s.front_wing = 36;
+        s.rear_wing = 30;
+        s.front_anti_roll_bar = 6;
+        s.brake_bias_pct = 54;
+        s.tyre_pressure_psi.fl = 23.5;
+        s.tyre_pressure_psi.fr = 23.5;
+    }
+    let view_matched_zh = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(view_matched_zh.contains("AI 建议已全部匹配 ✓"));
+    assert!(view_matched_zh.contains("36 / 30  ✓ 已匹配"));
+
+    // 4. Dismiss clears the active suggestion from the Live card cleanly
+    let dismiss_res = ui
+        .handle_event(
+            &shared,
+            &serde_json::json!({ "click": { "id": format!("dismiss_cmd:{cmd_id_1}") } }),
+        )
+        .unwrap();
+    assert!(
+        dismiss_res["notice"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("已忽略改车建议 {cmd_id_1}"))
+    );
+    let view_after_dismiss = serde_json::to_string(&ui.build_view(&shared).unwrap()).unwrap();
+    assert!(!view_after_dismiss.contains("AI 建议已全部匹配"));
+    assert!(!view_after_dismiss.contains("dismiss_cmd:"));
+
+    let _ = std::fs::remove_dir_all(&swofty_root);
+}
+
+#[test]
+fn test_auto_strategy_pre_race_briefing_and_pit_window_reminders() {
+    use std::sync::{Arc, Mutex};
+
+    use f1_ai_engineer::radio_service::submit_auto_strategy_briefing;
+    use f1_ai_engineer::state::AppState;
+    use f1_ai_engineer::swofty_ui::UiController;
+    use f1_ai_engineer::tracker::AutoStrategyTrigger;
+
+    let session_with_pit = |uid: u64,
+                            time: f32,
+                            frame: u32,
+                            total_laps: u8,
+                            sc: u8,
+                            paused: bool,
+                            ideal: u8,
+                            latest: u8,
+                            rejoin: u8| {
+        let mut buf =
+            build_session_packet_ext(2025, uid, time, frame, 15, total_laps, sc, paused, 0, 0, 0);
+        buf[HEADER_SIZE + 653] = ideal;
+        buf[HEADER_SIZE + 654] = latest;
+        buf[HEADER_SIZE + 655] = rejoin;
+        decode_packet(&buf).unwrap()
+    };
+
+    let lap_with_pits = |uid: u64,
+                         time: f32,
+                         frame: u32,
+                         lap_num: u8,
+                         dist: f32,
+                         driver_status: u8,
+                         pit_status: u8,
+                         num_pit_stops: u8| {
+        let mut buf = build_lap_packet_ext(
+            2025,
+            uid,
+            time,
+            frame,
+            0,
+            lap_num,
+            dist,
+            90_000,
+            driver_status,
+            2,
+        );
+        let base = HEADER_SIZE;
+        buf[base + 32] = 4; // P4 starting grid position
+        buf[base + 34] = pit_status;
+        buf[base + 35] = num_pit_stops;
+        decode_packet(&buf).unwrap()
+    };
+
+    let status_pkt = |uid: u64, time: f32, frame: u32| {
+        decode_packet(&build_full_status_packet(
+            2025,
+            uid,
+            time,
+            frame,
+            0,
+            1,
+            38.0,
+            110.0,
+            26.0,
+            4_000_000.0,
+            1,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ))
+        .unwrap()
+    };
+
+    let cfg = AddonConfig {
+        auto_strategy_enabled: true,
+        auto_strategy_lap_interval: 0,
+        auto_strategy_on_final_laps: false,
+        auto_strategy_on_pre_race: true,
+        auto_strategy_on_pit_window: true,
+        ..AddonConfig::default()
+    };
+
+    // 1. Pre-Race Briefing (Formation Lap OFF): fires immediately on Pre-Race Grid / Strategy screen
+    //    even while game_paused == true and driver_status == 0 (in garage / strategy UI), BEFORE lights out.
+    let mut t_grid = TelemetryTracker::new();
+    assert!(
+        t_grid
+            .ingest(session_with_pit(9101, 0.1, 1, 25, 0, true, 14, 16, 8), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, 0.2, 2, 1, -45.0, 0, 0, 0), &cfg)
+            .auto_strategy
+            .is_none(),
+        "must wait for initial CarStatus packet so tyre/fuel data is ready"
+    );
+    let tr_grid = t_grid.ingest(status_pkt(9101, 0.3, 3), &cfg);
+    assert_eq!(
+        tr_grid.auto_strategy,
+        Some(AutoStrategyTrigger::PreRaceBriefing {
+            total_laps: 25,
+            grid_position: 4,
+            is_formation_lap: false,
+        })
+    );
+    // Must not fire a second time on grid or after lights out.
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, 0.5, 4, 1, -45.0, 0, 0, 0), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+    assert!(
+        t_grid
+            .ingest(
+                session_with_pit(9101, 5.0, 5, 25, 0, false, 14, 16, 8),
+                &cfg
+            )
+            .auto_strategy
+            .is_none()
+    );
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, 5.1, 6, 1, 120.0, 4, 0, 0), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+
+    // 2. Pre-Race Briefing (Formation Lap ON): fires immediately on the first complete Formation Lap frame.
+    let mut t_form = TelemetryTracker::new();
+    t_form.ingest(
+        session_with_pit(9102, 0.1, 1, 25, 3, false, 14, 16, 8),
+        &cfg,
+    );
+    t_form.ingest(lap_with_pits(9102, 0.2, 2, 1, 80.0, 4, 0, 0), &cfg);
+    let tr_form = t_form.ingest(status_pkt(9102, 0.3, 3), &cfg);
+    assert_eq!(
+        tr_form.auto_strategy,
+        Some(AutoStrategyTrigger::PreRaceBriefing {
+            total_laps: 25,
+            grid_position: 4,
+            is_formation_lap: true,
+        })
+    );
+    // Does not re-fire later in formation lap or after lights out (3 -> 0).
+    assert!(
+        t_form
+            .ingest(lap_with_pits(9102, 40.0, 4, 1, 3000.0, 4, 0, 0), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+    assert!(
+        t_form
+            .ingest(
+                session_with_pit(9102, 95.0, 5, 25, 0, false, 14, 16, 8),
+                &cfg
+            )
+            .auto_strategy
+            .is_none()
+    );
+
+    // 3. Mid-Race Join Lockout: joining on Lap 2 never fires Pre-Race Briefing.
+    let mut t_mid = TelemetryTracker::new();
+    t_mid.ingest(
+        session_with_pit(9103, 120.0, 1, 25, 0, false, 14, 16, 8),
+        &cfg,
+    );
+    t_mid.ingest(lap_with_pits(9103, 120.1, 2, 2, 500.0, 4, 0, 0), &cfg);
+    assert!(
+        t_mid
+            .ingest(status_pkt(9103, 120.2, 3), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+
+    // 4. Pit-Window Pre-Pit Reminder + Strategy Shift + Missed/Final-Call + Multi-Stop.
+    let mut frame = 10u32;
+    let mut time = 20.0f32;
+    // Advance from Lap 1 to Lap 12: no pit trigger yet (ideal = 14).
+    for lap in 2..=12u8 {
+        frame += 1;
+        time += 90.0;
+        let tr = t_grid.ingest(lap_with_pits(9101, time, frame, lap, 100.0, 4, 0, 0), &cfg);
+        assert!(
+            tr.auto_strategy.is_none(),
+            "unexpected trigger on lap {lap}: {:?}",
+            tr.auto_strategy
+        );
+    }
+    // Entering Lap 13 (= ideal - 1): fires Pre-Pit Reminder!
+    frame += 1;
+    time += 90.0;
+    let tr_pre_pit = t_grid.ingest(lap_with_pits(9101, time, frame, 13, 100.0, 4, 0, 0), &cfg);
+    assert_eq!(
+        tr_pre_pit.auto_strategy,
+        Some(AutoStrategyTrigger::PitWindowReminder {
+            current_lap: 13,
+            total_laps: 25,
+            ideal_lap: 14,
+            latest_lap: 16,
+            rejoin_position: 8,
+            missed_or_final_call: false,
+        })
+    );
+
+    // Strategy jitters by +1 lap (ideal 14 -> 15): entering Lap 14 must NOT re-trigger.
+    frame += 1;
+    time += 10.0;
+    t_grid.ingest(
+        session_with_pit(9101, time, frame, 25, 0, false, 15, 17, 7),
+        &cfg,
+    );
+    frame += 1;
+    time += 80.0;
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, time, frame, 14, 100.0, 4, 0, 0), &cfg)
+            .auto_strategy
+            .is_none(),
+        "±1 lap ideal-lap jitter should not spam a duplicate reminder"
+    );
+
+    // Player changes strategy significantly (ideal 14 -> 18, latest 20): re-arms for Lap 17!
+    frame += 1;
+    time += 10.0;
+    t_grid.ingest(
+        session_with_pit(9101, time, frame, 25, 0, false, 18, 20, 6),
+        &cfg,
+    );
+    for lap in 15..=16u8 {
+        frame += 1;
+        time += 90.0;
+        assert!(
+            t_grid
+                .ingest(lap_with_pits(9101, time, frame, lap, 100.0, 4, 0, 0), &cfg)
+                .auto_strategy
+                .is_none()
+        );
+    }
+    frame += 1;
+    time += 90.0;
+    let tr_rearmed = t_grid.ingest(lap_with_pits(9101, time, frame, 17, 100.0, 4, 0, 0), &cfg);
+    assert_eq!(
+        tr_rearmed.auto_strategy,
+        Some(AutoStrategyTrigger::PitWindowReminder {
+            current_lap: 17,
+            total_laps: 25,
+            ideal_lap: 18,
+            latest_lap: 20,
+            rejoin_position: 6,
+            missed_or_final_call: false,
+        })
+    );
+
+    // Player stays out past ideal lap 18 (num_pit_stops still 0):
+    // Lap 18 and Lap 19 stay quiet; entering Lap 20 (= latest_lap) fires ONE Final-Call reminder.
+    for lap in 18..=19u8 {
+        frame += 1;
+        time += 90.0;
+        assert!(
+            t_grid
+                .ingest(lap_with_pits(9101, time, frame, lap, 100.0, 4, 0, 0), &cfg)
+                .auto_strategy
+                .is_none()
+        );
+    }
+    frame += 1;
+    time += 90.0;
+    let tr_final_call = t_grid.ingest(lap_with_pits(9101, time, frame, 20, 100.0, 4, 0, 0), &cfg);
+    assert_eq!(
+        tr_final_call.auto_strategy,
+        Some(AutoStrategyTrigger::PitWindowReminder {
+            current_lap: 20,
+            total_laps: 25,
+            ideal_lap: 18,
+            latest_lap: 20,
+            rejoin_position: 6,
+            missed_or_final_call: true,
+        })
+    );
+    // Staying out past latest_lap onto Lap 21 does NOT spam another final call.
+    frame += 1;
+    time += 90.0;
+    assert!(
+        t_grid
+            .ingest(lap_with_pits(9101, time, frame, 21, 100.0, 4, 0, 0), &cfg)
+            .auto_strategy
+            .is_none()
+    );
+
+    // Multi-stop: player pits on Lap 21 (num_pit_stops 0 -> 1) and Stint 2 ideal_lap becomes 23 (latest 24).
+    // Entering Lap 22 (= 23 - 1) fires a clean Stint 2 Pre-Pit Reminder!
+    frame += 1;
+    time += 10.0;
+    t_grid.ingest(
+        session_with_pit(9101, time, frame, 25, 0, false, 23, 24, 5),
+        &cfg,
+    );
+    frame += 1;
+    time += 80.0;
+    let tr_stint2 = t_grid.ingest(lap_with_pits(9101, time, frame, 22, 100.0, 4, 0, 1), &cfg);
+    assert_eq!(
+        tr_stint2.auto_strategy,
+        Some(AutoStrategyTrigger::PitWindowReminder {
+            current_lap: 22,
+            total_laps: 25,
+            ideal_lap: 23,
+            latest_lap: 24,
+            rejoin_position: 5,
+            missed_or_final_call: false,
+        })
+    );
+
+    // 5. Bilingual Prompts + Settings UI Toggle Persistence + Radio Summary Verification.
+    let tmp_dir = temp_dir("pre_race_pit_ui");
+    let swofty_root = temp_dir("swofty_pre_race_pit");
+    let data_dir = swofty_root
+        .join("addon-data")
+        .join("tasteroid.ai-engineer-telemetry");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let mut ui_cfg = cfg.clone();
+    ui_cfg.engineer_language = "zh".to_string();
+    ui_cfg.save(&data_dir).unwrap();
+
+    let state = Arc::new(Mutex::new(AppState::new(
+        data_dir.clone(),
+        tmp_dir.clone(),
+        ui_cfg,
+    )));
+    let rec_pre_zh = submit_auto_strategy_briefing(&state, tr_grid.auto_strategy.unwrap());
+    assert_eq!(rec_pre_zh.source, "auto_strategy:pre_race");
+    assert!(rec_pre_zh.prompt_text.contains("赛前简报"));
+    assert!(rec_pre_zh.prompt_text.contains("赛前发车准备"));
+
+    let rec_pit_zh = submit_auto_strategy_briefing(&state, tr_pre_pit.auto_strategy.unwrap());
+    assert_eq!(rec_pit_zh.source, "auto_strategy:pit_window");
+    assert!(rec_pit_zh.prompt_text.contains("进站前一圈提醒"));
+    assert!(rec_pit_zh.prompt_text.contains("理想第14圈进站"));
+
+    let rec_fc_zh = submit_auto_strategy_briefing(&state, tr_final_call.auto_strategy.unwrap());
+    assert_eq!(rec_fc_zh.source, "auto_strategy:pit_window");
+    assert!(rec_fc_zh.prompt_text.contains("最后进站窗口提醒"));
+
+    {
+        state.lock().unwrap().config.engineer_language = "en".to_string();
+    }
+    let rec_form_en = submit_auto_strategy_briefing(&state, tr_form.auto_strategy.unwrap());
+    assert_eq!(rec_form_en.source, "auto_strategy:pre_race");
+    assert!(rec_form_en.prompt_text.contains("PRE-RACE BRIEFING"));
+    assert!(rec_form_en.prompt_text.contains("Formation Lap"));
+
+    let rec_pit_en = submit_auto_strategy_briefing(&state, tr_rearmed.auto_strategy.unwrap());
+    assert_eq!(rec_pit_en.source, "auto_strategy:pit_window");
+    assert!(rec_pit_en.prompt_text.contains("PIT WINDOW NEXT LAP"));
+    assert!(rec_pit_en.prompt_text.contains("ideal pit Lap 18"));
+
+    let mut ui = UiController {
+        active_tab: "settings".to_string(),
+        ..UiController::default()
+    };
+    let settings_en = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(settings_en.contains("auto_strategy_on_pre_race"));
+    assert!(settings_en.contains("auto_strategy_on_pit_window"));
+
+    ui.active_tab = "radio".to_string();
+    let radio_en = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(radio_en.contains("Pre:ON · Pit:ON"));
+
+    // Switch launcher language to zh-CN and verify Chinese Radio summary + Settings labels.
+    std::fs::write(
+        swofty_root.join("config.json"),
+        r#"{ "language": "zh-CN" }"#,
+    )
+    .unwrap();
+    let radio_zh = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(radio_zh.contains("赛前:开 · 进站:开"));
+
+    // Submit form disabling both toggles and verify disk persistence.
+    ui.handle_event(
+        &state,
+        &serde_json::json!({
+            "submit": {
+                "form": "auto_strategy_settings_form",
+                "values": {
+                    "auto_strategy_on_pre_race": false,
+                    "auto_strategy_on_pit_window": false
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let reloaded = AddonConfig::load(&data_dir);
+    assert!(!reloaded.auto_strategy_on_pre_race);
+    assert!(!reloaded.auto_strategy_on_pit_window);
+
+    let radio_zh_off = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(radio_zh_off.contains("赛前:关 · 进站:关"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = std::fs::remove_dir_all(&swofty_root);
+}
+
+#[test]
+fn test_post_session_cooldown_radio_memory_bank_and_per_lap_default() {
+    use std::sync::{Arc, Mutex};
+
+    use f1_ai_engineer::config::{EngineerMode, TtsProvider};
+    use f1_ai_engineer::memory::{
+        AI_MEMORY_BANK_END, AI_MEMORY_BANK_START, HotRadioTurn, SessionMemorySnapshot,
+        build_hot_memory_context, collect_memory_stats, ensure_persona_memory_space,
+        execute_race_memory_tool, persona_memory_dir, read_driver_profile_parts,
+        update_driver_profile_ai_section,
+    };
+    use f1_ai_engineer::radio_hub::RadioRequestStatus;
+    use f1_ai_engineer::radio_service::trigger_post_session_profile_reflection;
+    use f1_ai_engineer::state::AppState;
+    use f1_ai_engineer::swofty_ui::UiController;
+
+    // 1. Verify defaults: per-lap CSV archive is OFF by default; post-session AI reflection is ON.
+    let def = AddonConfig::default();
+    assert!(!def.save_per_lap_csv);
+    assert!(def.race_memory_auto_profile_reflection);
+
+    // 2. Tracker captures start_position (P12 on grid) and final_position (P4 at SEND).
+    let mut tracker = TelemetryTracker::new();
+    let lap_at_pos = |uid: u64, time: f32, frame: u32, lap: u8, dist: f32, pos: u8| {
+        let mut buf = build_lap_packet_ext(2025, uid, time, frame, 0, lap, dist, 90_000, 4, 2);
+        buf[HEADER_SIZE + 32] = pos;
+        decode_packet(&buf).unwrap()
+    };
+    tracker.ingest(
+        decode_packet(&build_session_packet_ext(
+            2025, 9201, 0.1, 1, 15, 5, 0, false, 0, 0, 0,
+        ))
+        .unwrap(),
+        &def,
+    );
+    // On grid before lights out: P12
+    tracker.ingest(lap_at_pos(9201, 0.2, 2, 1, -40.0, 12), &def);
+    // Race through Lap 2 and finish in P4
+    tracker.ingest(lap_at_pos(9201, 10.0, 3, 1, 200.0, 10), &def);
+    tracker.ingest(lap_at_pos(9201, 100.0, 4, 2, 100.0, 4), &def);
+    let tr_end = tracker.ingest(
+        decode_packet(&build_event_packet(2025, 9201, 150.0, 5, b"SEND", &[])).unwrap(),
+        &def,
+    );
+    let ended = tr_end
+        .ended_session
+        .expect("SEND must emit ended_session snapshot");
+    assert_eq!(ended.start_position, Some(12));
+    assert_eq!(ended.final_position, Some(4));
+    assert_eq!(ended.completed_laps, 1);
+
+    // 3. driver_profile.md preserves user manual notes (including legacy v0.6.0 files without markers)
+    //    and injects the compact memory bank directly into build_hot_memory_context (EN & ZH).
+    let root = temp_dir("post_session_mem_bank");
+    let export_root = root.join("exports");
+    let mem_dir = ensure_persona_memory_space(&export_root, "default", false).unwrap();
+    assert_eq!(
+        collect_memory_stats(&mem_dir).driver_notes,
+        0,
+        "blank starter driver_profile.md should count as 0 driver_notes"
+    );
+
+    // Simulate a legacy file without markers containing user hand-written notes.
+    let profile_path = mem_dir.join("driver_profile.md");
+    std::fs::write(
+        &profile_path,
+        "---\npersona: default\nscope: driver_profile\nupdated_utc: 2026-01-01T00:00:00Z\n---\n\n# 车手档案\n\n请叫我小周，我习惯偏转向过度的车尾。\n",
+    )
+    .unwrap();
+    update_driver_profile_ai_section(
+        &export_root,
+        "default",
+        "```markdown\n## 车手驾驶习惯与技术特点\n- 重刹控温稳定\n```",
+        false,
+    )
+    .unwrap();
+    let raw_after_legacy = std::fs::read_to_string(&profile_path).unwrap();
+    assert!(raw_after_legacy.contains("请叫我小周，我习惯偏转向过度的车尾。"));
+    assert!(raw_after_legacy.contains(AI_MEMORY_BANK_START));
+    assert!(raw_after_legacy.contains(AI_MEMORY_BANK_END));
+    assert!(!raw_after_legacy.contains("```"));
+
+    let (manual_part, ai_part) = read_driver_profile_parts(&export_root, "default");
+    assert!(manual_part.contains("请叫我小周"));
+    assert!(ai_part.contains("重刹控温稳定"));
+
+    let hot_zh = build_hot_memory_context(
+        &export_root,
+        "default",
+        "默认工程师",
+        Some("Silverstone"),
+        &[],
+        false,
+    );
+    assert!(hot_zh.contains("工程师长期记忆库（driver_profile.md）"));
+    assert!(hot_zh.contains("请叫我小周"));
+    assert!(hot_zh.contains("重刹控温稳定"));
+
+    let hot_en = build_hot_memory_context(
+        &export_root,
+        "default",
+        "Default Engineer",
+        Some("Silverstone"),
+        &[],
+        true,
+    );
+    assert!(hot_en.contains("Engineer Memory Bank (driver_profile.md):"));
+    assert!(hot_en.contains("重刹控温稳定"));
+
+    // 4. race_memory(action="update_profile") works via execute_race_memory_tool.
+    let tool_res = execute_race_memory_tool(
+        &export_root,
+        "default",
+        Some("Silverstone"),
+        &json!({
+            "action": "update_profile",
+            "note_text": "## 车手驾驶习惯与技术特点\n- 银石高速弯保胎优秀\n\n## 调教与策略偏好\n- 偏好保守一停"
+        }),
+        false,
+    )
+    .unwrap();
+    assert_eq!(tool_res["updated"], json!(true));
+    let (manual_after_tool, ai_after_tool) = read_driver_profile_parts(&export_root, "default");
+    assert!(manual_after_tool.contains("请叫我小周"));
+    assert!(ai_after_tool.contains("银石高速弯保胎优秀"));
+    assert!(
+        !ai_after_tool.contains("重刹控温稳定"),
+        "update_profile should cleanly consolidate/replace old AI block"
+    );
+
+    // 5. End-to-end mock LLM API test: triggers cooldown radio reacting to P12->P4 (+8)
+    //    AND updates driver_profile.md AI Memory Bank in one single API call.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_port = listener.local_addr().unwrap().port();
+    let captured_prompt = Arc::new(Mutex::new(String::new()));
+    let captured_clone = Arc::clone(&captured_prompt);
+
+    let server_handle = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut content_len: Option<usize> = None;
+            let mut header_end: Option<usize> = None;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let hdr_str = String::from_utf8_lossy(&req_buf[..pos]);
+                    for line in hdr_str.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse::<usize>().ok();
+                        }
+                    }
+                }
+                if let (Some(he), Some(cl)) = (header_end, content_len)
+                    && req_buf.len() >= he + cl
+                {
+                    break;
+                }
+            }
+            if let Some(he) = header_end {
+                let body_str = String::from_utf8_lossy(&req_buf[he..]).to_string();
+                *captured_clone.lock().unwrap() = body_str;
+            }
+            let reply_json = json!({
+                "choices": [{
+                    "message": {
+                        "content": "{\"radio_reply\":\"太漂亮了小周！从第十二发车一路杀到第四，整整上升八位，今天保胎节奏完美！\",\"memory_bank_markdown\":\"## 车手驾驶习惯与技术特点\\n- 银石中性胎衰减极低，长距离控胎出色\\n\\n## 调教与策略偏好\\n- 偏好一停稳健策略\\n\\n## 重要回忆与约定\\n- 银石正赛从 P12 逆转至 P4（+8 位）\"}"
+                    }
+                }]
+            })
+            .to_string();
+            let http_resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply_json.len(),
+                reply_json
+            );
+            let _ = stream.write_all(http_resp.as_bytes());
+        }
+    });
+
+    let data_dir = root
+        .join("addon-data")
+        .join("tasteroid.ai-engineer-telemetry");
+    let cache_dir = root.join("cache");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let cfg = AddonConfig {
+        custom_export_dir: export_root.display().to_string(),
+        engineer_mode: EngineerMode::DeepseekApi,
+        engineer_language: "zh".to_string(),
+        llm_base_url: format!("http://127.0.0.1:{mock_port}/v1"),
+        llm_api_key: "sk-test-post-session".to_string(),
+        llm_model: "deepseek-chat".to_string(),
+        tts_provider: TtsProvider::TextOnly,
+        race_memory_enabled: true,
+        race_memory_auto_capture: true,
+        race_memory_auto_profile_reflection: true,
+        ..AddonConfig::default()
+    };
+    cfg.save(&data_dir).unwrap();
+    let state = Arc::new(Mutex::new(AppState::new(data_dir.clone(), cache_dir, cfg)));
+
+    // 0 completed laps -> skipped (no call).
+    let zero_snap = SessionMemorySnapshot {
+        completed_laps: 0,
+        ..ended.clone()
+    };
+    assert!(trigger_post_session_profile_reflection(&state, zero_snap, Vec::new()).is_none());
+
+    // Valid completed session -> triggers background cooldown radio + memory bank update.
+    let rec = trigger_post_session_profile_reflection(
+        &state,
+        ended,
+        vec![HotRadioTurn {
+            lap_num: 1,
+            source: "voice".to_string(),
+            driver: "这把我们冲击前五！".to_string(),
+            engineer: "收到，保持节奏注意前胎温度。".to_string(),
+        }],
+    )
+    .expect("completed session should dispatch post-session reflection");
+    assert_eq!(rec.source, "post_session:debrief");
+    assert!(rec.prompt_text.contains("P12→P4 (+8)"));
+
+    let _ = server_handle.join();
+    // Wait up to 3s for background thread to finish persisting & attaching reply.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let done = {
+            let g = state.lock().unwrap();
+            g.radio_hub
+                .requests
+                .iter()
+                .find(|r| r.id == rec.id)
+                .is_some_and(|r| r.status == RadioRequestStatus::Replied)
+        };
+        if done || std::time::Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let prompt_body = captured_prompt.lock().unwrap().clone();
+    assert!(
+        prompt_body.contains("发车 P12 → 完赛 P4") && prompt_body.contains("上升 8 位"),
+        "prompt sent to LLM must include grid-to-finish delta: {prompt_body}"
+    );
+    assert!(prompt_body.contains("这把我们冲击前五"));
+
+    {
+        let g = state.lock().unwrap();
+        let finished = g
+            .radio_hub
+            .requests
+            .iter()
+            .find(|r| r.id == rec.id)
+            .unwrap();
+        assert_eq!(finished.status, RadioRequestStatus::Replied);
+        assert!(
+            finished
+                .radio_reply
+                .as_deref()
+                .unwrap_or_default()
+                .contains("从第十二发车一路杀到第四")
+        );
+        assert!(
+            !g.radio_hub.outbound_queue.is_empty(),
+            "cooldown radio reply should be enqueued for in-game playback"
+        );
+    }
+
+    let (manual_final, ai_final) = read_driver_profile_parts(&export_root, "default");
+    assert!(
+        manual_final.contains("请叫我小周"),
+        "user manual notes must survive post-session AI reflection"
+    );
+    assert!(ai_final.contains("银石正赛从 P12 逆转至 P4"));
+    assert_eq!(
+        collect_memory_stats(&persona_memory_dir(&export_root, "default")).driver_notes,
+        4, // 3 AI sections + 1 manual notes preamble
+        "driver_notes count should reflect all 3 AI Memory Bank sections + manual notes"
+    );
+
+    // 6. Settings UI toggle rendering & persistence for race_memory_auto_profile_reflection.
+    let mut ui = UiController {
+        active_tab: "settings".to_string(),
+        ..UiController::default()
+    };
+    let settings_json = serde_json::to_string(&ui.build_view(&state).unwrap()).unwrap();
+    assert!(settings_json.contains("race_memory_auto_profile_reflection"));
+
+    ui.handle_event(
+        &state,
+        &json!({
+            "submit": {
+                "form": "persona_memory_settings_form",
+                "values": {
+                    "race_memory_auto_profile_reflection": false
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let reloaded = AddonConfig::load(&data_dir);
+    assert!(!reloaded.race_memory_auto_profile_reflection);
+
+    let _ = std::fs::remove_dir_all(&root);
 }

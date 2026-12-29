@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.6.0)"
+        description: "Release tag (e.g. v0.6.1)"
         required: true
-        default: "v0.6.0"
+        default: "v0.6.1"
 
 permissions:
   contents: write
@@ -98,6 +98,7 @@ jobs:
       - name: Package .swoftyaddon archive
         run: |
           cp swofty.json stage/swofty.json
+          cp icon.png stage/icon.png
           cp README.md stage/README.md
           cp LICENSE stage/LICENSE
           chmod +x stage/bin/f1-ai-engineer-helper
@@ -131,30 +132,28 @@ jobs:
           gh release create "$TAG_NAME" \
             tasteroid.ai-engineer-telemetry.swoftyaddon \
             SHA256SUMS.txt \
-            --title "$TAG_NAME — F1 25 AI Engineer Telemetry (Persona Cards, Race Memory, Bilingual UI & 24kHz TTS)" \
+            --title "$TAG_NAME — F1 25 AI Engineer Telemetry (Live Setup Diffs, Pre-Race & Pit-Window Alerts, Post-Race Radio & Living Memory Bank)" \
             --notes "## 安装方式（Windows + Swofty Launcher）
           1. 下载下方附件 \`tasteroid.ai-engineer-telemetry.swoftyaddon\`。
           2. 打开 **Swofty Launcher** → **Addons** 页面安装该文件并在单人离线 Profile 中启用（含游戏内原生电台/MFD DLL，联机请切回原版 Profile）。
-          3. 插件界面现已自动跟随 **Swofty Launcher 语言设置**（中文/英文免重启实时切换）；在 **设置（Settings）** 页可按需配置 CLI Agent / API、语音识别与 24 kHz 本地 TTS 播报，以及开启工程师角色卡与赛事记忆。
+          3. 插件界面自动跟随 **Swofty Launcher 语言设置**（中文/英文免重启实时切换）；在 **设置（Settings）** 页可按需配置 CLI Agent / API、语音识别与 24 kHz 本地 TTS 播报，以及工程师角色卡与赛事记忆。
           4. 在 F1 25 开启 UDP 遥测（\`127.0.0.1:20777\`，支持 \`2025\` 与 \`2026\` 格式），并开启游戏内语音识别以启用方向盘电台通话键接管。
 
-          ## 本次更新（v0.6.0）
-          - **插件全界面中英双语（自动跟随 Swofty Launcher 语言）**：
-            - 自动读取 Swofty Launcher 的语言设置：启动器设为中文时全部 5 个标签页（实时遥测、圈速与最快圈、电台与 AI、AI 指令、设置）、顶部状态栏、操作通知与侧栏摘要均显示简体中文，设为其他语言时自动显示英文，切换语言无需重启启动器即可实时刷新。
-          - **工程师角色卡管理（\`.md\`，最高 8,000 字符）+ 默认关闭总开关**：
-            - 新增 \`persona_cards_enabled\` 开关（默认关闭，完全保留原有的经典回复风格 + 单行提示词体验，单行提示词上限已从 600 字符扩容至 **8,000 字符**）；
-            - 开启后支持导入/切换多个 \`.md\` 角色卡、一键调用外部编辑器编辑角色卡或打开专属记忆目录、热重载角色卡，并支持通过 Windows 原生回收站（\`SHFileOperationW\`）安全删除角色卡；CLI 温会话自动哈希去重，避免重复消耗 Token。
-          - **角色专属按需本地赛事记忆系统（纯 Rust，零新依赖）**：
-            - 每个角色卡拥有完全隔离的本地 Markdown 记忆目录（\`driver_profile.md\` / \`tracks/<赛道>.md\` / \`weekends/<日期>_<赛道>.md\`），支持记事本 / VS Code / Obsidian 直接查阅编辑；
-            - 赛段结束（\`SEND\`）或切换节次时自动生成 10–15 行精简赛段总结（零额外 LLM 消耗），并自动记录关键电台与 MFD 操作；
-            - 内置中英双语 BM25 渐进式检索，通过 MCP 第 10 个工具 \`race_memory\`（与 \`f1://memory/index\` 资源）及 API 模式 OpenAI Function Calling（最多 2 轮工具调用，第三方网关不支持 \`tools\` 时自动静默降级）按需回忆历史数据与车手偏好。
-          - **Windows 本地 SAPI TTS 24 kHz 音质升级**：
-            - 将 Windows SAPI 输出采样率从 \`16 kHz\` 提升至 **\`24 kHz\` 16-bit 单声道 PCM**，与 \`NaturalVoiceSAPIAdapter\`（Edge / Azure 在线自然语音）原生 24 kHz 采样率完美对齐，告别二次降采样音质损失。
+          ## 本次更新（v0.6.1）
+          - **实时遥测页 AI 改车建议逐项对照（Live Tab → 当前车辆调教）**：
+            - 当 AI 工程师在对话中提出车辆调教修改建议时，**实时遥测**页的 **当前车辆调教（Active Car Setup）** 卡片会直接按项展示 \`当前值 → 建议值（±差值）\` 与工程师调教说明，无需再翻聊天记录；
+            - 你在游戏车库中调整拉杆时，卡片读取实时 UDP \`PacketCarSetupData\`，每一项改到位自动亮起 **\`✓ 已匹配\`**，全部匹配后顶部状态自动变绿（\`AI 建议已全部匹配 ✓\`），同时提供 **标记已应用** 与 **忽略建议** 快捷按钮。
+          - **赛前自动策略汇报 & 进站窗口提醒**：
+            - **赛前汇报（\`auto_strategy_on_pre_race\`，默认开启）**：每场正赛严格触发一次——开启暖胎圈时在暖胎圈首帧立即播报，未开暖胎圈时在发车前策略 / 发车格界面（灭灯发车前）立即播报；中途加入正赛自动锁定不误报；
+            - **进站窗口提醒（\`auto_strategy_on_pit_window\`，默认开启）**：实时跟踪游戏策略理想进站圈，在提前 1 圈时提醒进站评估（忽略 ±1 圈微调抖动、策略变动 ≥2 圈或多停进站后自动重整下一停）；若越过理想圈仍未进站，在最晚窗口追加唯一一次最终提醒/补救建议。
+          - **完赛冷却圈语音点评 & AI 长期记忆库自动维护（\`driver_profile.md\`）**：
+            - 自动追踪发车格起跑位次与完赛位次变化（如 \`P12 → P4 (+8)\`）；每节有效比赛（≥1 圈）结束后，单轮自动完成两件事：**口播 1~2 句赛后冷却圈电台点评**（结合人设针对名次进退夸奖/复盘/鼓励）+ **合并去重维护 \`driver_profile.md\` 长期记忆库**（按驾驶习惯、调教策略偏好、重要回忆与约定三板块精炼更新）；
+            - 通过 \`AI_MEMORY_BANK_START/END\` 双区隔离**永久保留车手手写备忘**（兼容旧版文件），精简版记忆库现已直接常驻热记忆上下文，工程师一开口就记得你的习惯与过往约定；MCP \`race_memory\` 工具新增 \`update_profile\` 动作（仍保持 10 个工具）。
+          - **全新插件图标与存储精简**：
+            - 新增 \`256×256\` 自定义插件图标 \`icon.png\` 并刷新 \`swofty.json\` 插件简介；
+            - 将 **「归档每一圈的独立 CSV」**（\`save_per_lap_csv\`）默认值改为关闭，避免每场比赛在硬盘留下数 MB 逐圈原始 CSV（完全不影响 AI 工程师看最快圈/近期 5 圈摘要、MCP 查圈与赛事记忆，有离线画图需求时可随时在设置页重新开启）。
 
-          ### 近期延续特性（v0.4.0 – v0.5.4）
-          - **v0.5.4**：游戏内 AI 电台音量 / 增益独立调节（\`20%\`–\`400%\` 软限幅防破音，免重启立即生效）。
-          - **v0.5.3**：天气变化与降雨/转干预报提前预警自动策略（\`AutoStrategyTrigger::WeatherChange\`）+ 新增 \`docs/cli-adapter-guide.md\`。
-          - **v0.5.2**：AI 电台避让原版语音排队 + 被抢占自动重播，以及可选一键静音原版工程师电台开关。
-          - **v0.5.1**：明确区分赛道实时 MFD 与车库手动调校边界、非正赛自动过滤 \`wing:*\` 语音指令、AI Commands 详情去重并分组展示。
-          - **v0.5.0**：支持 4 家 CLI Agent（Antigravity / Claude Code / Codex / Gemini CLI）、CLI 卡片一键 **Auto-Register MCP & Permissions**、API 模式原生多模态音频直传（跳过 STT）。
-          - **v0.4.0 – v0.4.5**：Windows WinMM \`waveIn*\` 测麦重写、Whisper 静默启动、条件渲染 Settings UI、车损 5 秒防抖、工程师风格自定义、顶层 \`live_tyres\` 热胎压与备胎集、自动正赛策略播报与游戏内实时 MFD 控制。"
+          ### 近期延续特性（v0.4.0 – v0.6.0）
+          - **v0.6.0**：插件全 5 页中英双语（自动跟随 Swofty Launcher 语言）、工程师角色卡管理（\`.md\` 8,000 字符 + 默认关闭总开关）、角色专属按需本地赛事记忆（BM25 检索 + MCP/Function Calling）、Windows SAPI 24 kHz 音质升级。
+          - **v0.5.0 – v0.5.4**：多 CLI Agent（Antigravity / Claude Code / Codex / Gemini CLI）+ 一键自动注册 MCP、API 原生多模态音频直传、赛道 MFD 与车库手动调校边界清晰化、AI 电台防撞车与一键静音原版工程师、天气/降雨预报自动策略、电台音量增益独立调节（\`20%\`–\`400%\`）。
+          - **v0.4.0 – v0.4.5**：Windows WinMM 麦克风重写与测麦、Whisper 静默启动、条件渲染 Settings UI、车损 5 秒防抖、热胎压与备胎集、自动正赛策略播报与实时 MFD 控制。"

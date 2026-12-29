@@ -27,6 +27,7 @@ rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/native"
 
 cp "$ROOT_DIR/swofty.json" "$STAGE_DIR/swofty.json"
+cp "$ROOT_DIR/icon.png" "$STAGE_DIR/icon.png"
 cp "$ROOT_DIR/README.md" "$STAGE_DIR/README.md"
 cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/LICENSE"
 cp "$ROOT_DIR/target/release/f1-ai-engineer-helper" "$STAGE_DIR/bin/f1-ai-engineer-helper"
