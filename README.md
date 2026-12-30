@@ -31,10 +31,10 @@
 
 ---
 
-## Visual Overview (`v0.6.1`)
+## Visual Overview (`v0.6.x`)
 
 <p align="center">
-  <img src="docs/images/feature-showcase-en.jpg" alt="F1 25 AI Engineer Telemetry v0.6.1 Feature Showcase" width="100%" />
+  <img src="docs/images/feature-showcase-en.jpg" alt="F1 25 AI Engineer Telemetry Feature Showcase" width="100%" />
 </p>
 
 ---
@@ -45,15 +45,15 @@
 flowchart LR
   subgraph Game["F1 25 / 2026 Season Pack"]
     UDP["60Hz UDP Telemetry<br/>(Port 20777)"]
-    DLL["Native C++ Plugin<br/>(ai_engineer_radio.dll)<br/>Talk Key · MFD · Radio Queue · Gain · Mute"]
+    DLL["Native C++ Plugin<br/>(ai_engineer_radio.dll)<br/>Talk Key/VAD · MFD · Radio Queue · Gain · Mute"]
   end
 
   subgraph Addon["Swofty Addon (Rust Helper · Auto EN/ZH UI)"]
     PIPE["Telemetry Pipeline<br/>summary.json & hotlap.csv<br/>8 Auto-Strategy Triggers"]
     MEM["Persona Cards & Living Memory<br/>(.md Personas · Memory Bank · BM25)"]
-    HUB["Radio Hub & Command Bridge<br/>Live Setup Diffs · MFD vs. Garage Guardrails"]
+    HUB["Radio Hub & Command Bridge<br/>Live Setup Diffs · Honest MFD Guardrails"]
     MCP["Built-in MCP Server<br/>(HTTP :20779 + --mcp Stdio)<br/>10 Tools · 5 Resources"]
-    VOICE["Voice Engine<br/>WinMM Mic · STT / Multimodal<br/>24 kHz SAPI / OneCore / Cloud TTS"]
+    VOICE["Voice Engine<br/>PTT / Live VAD · WinMM Mic · STT / Multimodal<br/>24 kHz SAPI / OneCore / Cloud TTS"]
   end
 
   subgraph AI["AI Race Engineer Backends"]
@@ -107,12 +107,17 @@ Active only during Races / Sprints (automatically skips pause, spectator, and fi
 ### 4. Auto-Follow Bilingual UI & Custom Addon Icon (`v0.6.0` – `v0.6.1`)
 - Automatically follows **Swofty Launcher's language setting**: switches all 5 tabs (`Live`, `Laps & Hotlap`, `Radio & AI`, `AI Commands`, `Settings`), status banners, toast notifications, and sidebar summaries between **Simplified Chinese** and **English** in real time without restarting the launcher, complete with a custom `256×256` addon icon (`icon.png`).
 
-### 5. 24 kHz Voice Team Radio, Gain Control & Anti-Collision Queue (`v0.5.2` / `v0.5.4` / `v0.6.0`)
+### 5. 24 kHz Voice Team Radio, Switchable Voice Triggers & Anti-Collision Queue (`v0.5.2` – `v0.6.2`)
+- **3 Switchable In-Game Voice Trigger Modes (`v0.6.2`)**:
+  - **Game Talk Key + Live VAD Auto-Send (`game_talk_vad`, default)**: Uses F1 25's native Talk key with live Voice Activity Detection (`voice_vad_silence_ms`, default `900 ms`, range `400–3000 ms`). Stops recording as soon as you finish speaking and calls `vc::heard(...)` via 100ms polling to dismiss the 10-second game timer immediately — no more waiting 10 seconds, while stock MFD & voice commands keep working.
+  - **Standalone Push-to-Talk (`push_to_talk`)**: Zero extra driver dependencies — natively supports **wheels/joysticks** (WinMM `joyGetPosEx`), **Xbox controllers** (dynamic XInput), **keyboard keys**, and **mouse side buttons (`X1`/`X2`)** with 1-click 5-second keybind recording in Settings. Hold to talk, release to transcribe immediately (`220 ms` tail buffer + 30s stuck-key guard), bypassing the 10-second game panel and requiring **no in-game Speech Recognition**.
+  - **Classic Game Talk Key (`game_talk_classic`)**: Original 10-second countdown or manual second-press close.
+  - Current **Voice Trigger** mode, bound key, or VAD silence threshold is surfaced live in the **Radio & AI** tab.
 - **24 kHz Local SAPI TTS (`v0.6.0`)**: Upgraded Windows SAPI synthesis from 16 kHz to **`24 kHz` 16-bit mono PCM**, aligning natively with `NaturalVoiceSAPIAdapter` (Edge / Azure natural voices) with zero resampling loss.
 - **Independent Radio Volume / Gain (`v0.5.4`)**: Adjust **Radio Voice Volume (Gain)** from **`20%` to `400%`** in Settings (live on the very next AI line, no restart required). Passes native soft-clipping gain (`rd::Message::gain`) on Swofty Core v2 and uses `tanh` PCM soft-clipping fallback on Core v1.
 - **Anti-Collision Radio Queue + Preempted Retry (`v0.5.2`)**: Tracks stock engineer audio duration (`speech.line` / `speech.line.timed` / `speech.line.end`), waits for stock chatter plus a **450ms cooldown**, and automatically **retries up to 2x** if an urgent game call preempts/drops AI audio mid-sentence.
 - **Optional 1-Click Stock Engineer Mute (`v0.5.2`)**: Toggle **Mute Stock Race Engineer Radio (F1 25)** in Settings or Swofty native options (`speech::mute`, hot-syncs in ~4s without restart, auto-restores on unload).
-- **Native Talk-Key & MFD Quick-Ask**: Hold F1 25's native Talk key to speak in Chinese or English (stock voice commands stay active), or trigger `AI SETUP DIAG` / `AI PIT & WEATHER` / `AI PACE & ERS` from the in-game `AI ENGINEER` MFD page. Includes a dedicated WinMM `waveIn*` mic thread and 1-click **Test Mic & STT (3s)** diagnostic.
+- **MFD Quick-Ask & Mic Diagnostics**: Trigger `AI SETUP DIAG` / `AI PIT & WEATHER` / `AI PACE & ERS` from the in-game `AI ENGINEER` MFD page without a mic. Includes a dedicated WinMM `waveIn*` mic thread and 1-click **Test Mic & STT (3s)** diagnostic.
 
 ### 6. Multi-CLI Agents, API Backends & Native Multimodal Audio (`v0.5.0`)
 | Mode | Supported Backends | Key Capabilities |
@@ -122,15 +127,16 @@ Active only during Races / Sprints (automatically skips pause, spectator, and fi
 | **MCP Only** | Any MCP Client (IDE, Desktop, Custom) | Exposes **10 MCP Tools**, **5 Resources**, and SSE event stream (`GET /api/v1/events`) over Streamable HTTP (`127.0.0.1:20779/mcp`) or `--mcp` Stdio. |
 | **Both** | CLI / API + External MCP | Run automated voice radio alongside external MCP tooling simultaneously. |
 
-### 7. Live MFD / Pit-Stop Execution vs. Manual Garage Setup (`v0.5.1`)
-AI commands are strictly separated so the engineer never falsely claims it edited garage-only car setup sliders in-game:
+### 7. Honest MFD Execution Boundaries & Pit Front-Wing Reminders (`v0.5.1` / `v0.6.3`)
+Only settings backed by F1 25's native MFD/voice channels are auto-executed, keeping the in-game MFD HUD, handling feel, UDP telemetry, and AI state 100% in sync:
 
 | Category in `AI Commands` | Execution Behavior | Examples |
 | :--- | :--- | :--- |
-| **LIVE MFD / PIT STOP** | Auto-executed in-game on the main thread / pit queue | Brake bias, on/off-throttle differential, fuel mix, next pit tyre compound (`Wet`/`Inter`/`Soft`/`Medium`/`Hard`), pit front wing (`up`/`down`/`balance`), next pit tyre pressures, `Box this lap`, strategy confirm/keep |
-| **GARAGE SETUP** | Manual adjustment in F1 25 Car Setup screen (live side-by-side diffs in `Live` tab + explicit reminder above `Mark as Applied`) | Front/rear wings, suspension, ARBs, ride height, camber/toe, brake pressure, engine braking, ballast, fuel load |
-| **DRIVER WHEEL / ADVISORY** | Driver recommendation only | ERS deployment mode and tactical driving advice |
+| **LIVE MFD / PIT STOP** | Auto-executed in-game via F1 25 native channels (always synced with MFD HUD) | Fuel mix (`set_fuel_mix`), `Box this lap`, next pit tyre compound (`Wet`/`Inter`/`Soft`/`Medium`/`Hard`), in-race pit front-wing adjustment (`up`/`down`/`balance`), next pit tyre pressures (`queue_setup_step`), strategy confirm/keep |
+| **GARAGE SETUP** | Manual adjustment in F1 25 Car Setup screen (live side-by-side diffs in `Live` tab + explicit reminder above `Mark as Applied`) | Front/rear wings, suspension, ARBs, ride height, camber/toe, brake pressure, engine braking, **off-throttle differential**, ballast, fuel load |
+| **DRIVER WHEEL / ADVISORY** | Spoken driver guidance for steering wheel / MFD (with live `Current → Suggested` matching in `Live` tab) | **Brake bias**, **on-throttle differential**, ERS deployment mode, and tactical driving advice |
 
+- **Pit Front-Wing `Auto / Yes / No` Reminder (`v0.6.3`)**: Because F1 25 defaults pit front-wing replacement to `Auto` (often skipping light/moderate damage with no voice/API switch), the AI proactively reminds you over radio to flip **Front Wing Change** to **Yes** before pitting for a repair — or to **No** when keeping light damage to save ~7 seconds.
 - **Non-Race Filtering**: Automatically filters race-only `wing:*` pit commands in Practice, Qualifying, and Time Trial to eliminate `voice:'wing:up' -> not active` noise, merges duplicate MFD diffs, and highlights failed/inactive execution logs.
 
 ### 8. Dual-Protocol 60Hz Telemetry Pipeline (`summary.json` & `hotlap.csv`)
@@ -146,20 +152,20 @@ AI commands are strictly separated so the engineer never falsely claims it edite
    - Open **Swofty Launcher → Addons**, install the file, and enable it in a **single-player offline Profile**.
    - Open **AI Engineer** in the left sidebar (the UI automatically matches Swofty Launcher's language) and confirm `LISTENING :20777` and `MCP :20779`.
 
-2. **Enable F1 25 UDP Telemetry & Speech Recognition**
+2. **Enable F1 25 UDP Telemetry (and Optional Speech Recognition)**
    - In F1 25 → `Settings → Telemetry Settings`:
      - `UDP Telemetry`: **On** | `UDP Broadcast Mode`: **Off**
      - `UDP IP Address`: `127.0.0.1` | `UDP Port`: `20777`
      - `UDP Send Rate`: `60Hz` | `UDP Format`: `2025` (or `2026`)
-   - Enable in-game **Speech Recognition** to allow Talk-key voice takeover.
+   - For **Game Talk Key** modes (`game_talk_vad` / `game_talk_classic`), enable in-game **Speech Recognition**. If you prefer **Standalone Push-to-Talk (`push_to_talk`)**, simply bind any wheel, gamepad, keyboard, or mouse button in Settings — no in-game Speech Recognition required.
 
-3. **Configure AI Mode, Personas, Memory & Radio**
+3. **Configure AI Mode, Voice Trigger, Personas & Radio**
    - Open **AI Engineer → Settings**:
      - Pick your export directory (**Choose Folder…**) and mode (**CLI Agent** / **DeepSeek & OpenAI API** / **MCP Only** / **Both**).
      - **CLI Mode**: Click **Detect CLI & Fetch Models**, then **Auto-Register MCP & Permissions**.
      - **API Mode**: Enter Base URL & API Key, click **Verify API & Fetch Models**, and optionally enable **Native Multimodal Audio Passthrough**.
      - **Personas & Memory**: Enable **Persona Cards** (`.md`) and **Race Memory** for custom engineer personalities, post-race cooldown radio reviews, living `driver_profile.md` consolidation, and BM25 recall.
-     - **Voice & Radio**: Select STT/TTS (24 kHz SAPI/OneCore or Cloud), tune **Radio Voice Volume (20%–400%)**, and optionally enable **Mute Stock Race Engineer Radio (F1 25)**.
+     - **Voice & Radio**: Pick your **Voice Trigger** mode (`Live VAD Auto-Send` / `Standalone Push-to-Talk` / `Classic`), select STT/TTS (24 kHz SAPI/OneCore or Cloud), tune **Radio Voice Volume (20%–400%)**, and optionally enable **Mute Stock Race Engineer Radio (F1 25)**.
 
 4. **Test Before Hitting the Track**
    - Go to **Radio & AI** and click **Test Mic & STT (3s)** or send a text radio prompt to verify responses immediately without launching F1 25.
@@ -195,6 +201,8 @@ The packaged addon is written to `dist/tasteroid.ai-engineer-telemetry.swoftyadd
 
 | Version | Highlights |
 | :--- | :--- |
+| **[v0.6.3](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.3)** | Honest MFD execution boundary (moved brake bias & on-throttle diff to driver-wheel advisory and off-throttle diff to garage setup to eliminate MFD HUD desync & retries; preserved all native MFD/pit actions) + proactive pit front-wing `Auto / Yes / No` radio reminder. |
+| **[v0.6.2](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.2)** | 3 switchable in-game voice trigger modes: Game Talk Key + Live VAD Auto-Send (dismisses 10s timer via `vc::heard`), Standalone Push-to-Talk (wheel/gamepad/keyboard/mouse with 1-click 5s keybind capture, no in-game Speech Recognition needed), and Classic mode. |
 | **[v0.6.1](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.1)** | Side-by-side live `Current → Suggested (±delta)` AI car setup diffs with auto `✓ Matched` indicators in `Live` tab, Pre-Race Briefing & Pre-Pit-Window reminders (8 auto-strategy triggers), Post-Session Cooldown-Lap radio commentary & living `driver_profile.md` memory bank consolidation (with `AI_MEMORY_BANK` isolation & `race_memory.update_profile`), custom `icon.png`, and `save_per_lap_csv` off by default. |
 | **[v0.6.0](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.0)** | Auto-follow bilingual UI (EN/ZH), Engineer Persona Cards (`.md`, up to 8,000 chars), per-persona local Markdown Race Memory with zero-LLM summaries & bilingual BM25 recall (`race_memory` MCP tool + API function calling), and 24 kHz SAPI TTS. |
 | **[v0.5.4](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.5.4)** | Adjustable in-game AI radio volume / gain (`20%`–`400%`) with soft-clipping and instant live effect. |

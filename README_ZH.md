@@ -32,7 +32,7 @@
 
 ---
 
-## 视觉亮点一览（`v0.6.1`）
+## 视觉亮点一览（`v0.6.x`）
 
 <p align="center">
   <img src="docs/images/showcase-v061-zh.jpg" alt="v0.6.1 实时改车对照、赛前与进站提醒、完赛冷却圈点评与长期记忆库" width="48%" />
@@ -48,15 +48,15 @@
 flowchart LR
   subgraph Game["F1 25 / 2026 Season Pack"]
     UDP["60Hz UDP 遥测流<br/>(端口 20777)"]
-    DLL["原生 C++ 插件<br/>(ai_engineer_radio.dll)<br/>通话键接管 · MFD · 防撞车 · 增益 · 静音"]
+    DLL["原生 C++ 插件<br/>(ai_engineer_radio.dll)<br/>通话键/VAD · MFD · 防撞车 · 增益 · 静音"]
   end
 
   subgraph Addon["Swofty Addon (Rust 后台服务 · 自动中英 UI)"]
     PIPE["遥测清洗与导出<br/>summary.json & hotlap.csv<br/>8 大正赛自动策略触发器"]
     MEM["角色卡与长期记忆库<br/>(.md 人设卡 · 长期记忆 · BM25)"]
-    HUB["电台中心与指令桥接<br/>实时改车对照 · MFD/车库边界防护"]
+    HUB["电台中心与指令桥接<br/>实时改车对照 · 诚实 MFD 边界防护"]
     MCP["内置 MCP Server<br/>(HTTP :20779 + --mcp Stdio)<br/>10 Tools · 5 Resources"]
-    VOICE["语音引擎<br/>WinMM 录音 · STT / 原生多模态<br/>24 kHz SAPI / OneCore / 云端 TTS"]
+    VOICE["语音引擎<br/>独立 PTT / Live VAD · WinMM · STT / 多模态<br/>24 kHz SAPI / OneCore / 云端 TTS"]
   end
 
   subgraph AI["AI 赛道工程师后端"]
@@ -110,12 +110,17 @@ flowchart LR
 ### 4. 全界面自动中英双语 & 自定义插件图标（`v0.6.0` – `v0.6.1`）
 - 自动跟随 **Swofty Launcher 语言设置**：启动器设为中文时，全部 5 个标签页（实时遥测、圈速与最快圈、电台与 AI、AI 指令、设置）、顶部状态栏、操作通知与侧栏摘要均自动显示简体中文；设为其他语言时自动切换英文，**切换语言无需重启启动器即可实时刷新**，并配备全新 `256×256` 自定义插件图标（`icon.png`）。
 
-### 5. 24 kHz 高音质语音电台、音量增益与防撞车队列（`v0.5.2` / `v0.5.4` / `v0.6.0`）
+### 5. 24 kHz 高音质语音电台、三档语音触发与防撞车队列（`v0.5.2` – `v0.6.2`）
+- **三档可切换的游戏内语音触发方式（`v0.6.2`）**：
+  - **原版电台 / MFD 通话键 + 说完自动发送（`game_talk_vad`，默认）**：沿用 F1 25 原版方向盘电台按键，内置实时语音活动检测（Live VAD，可调静音阈值 `voice_vad_silence_ms`，默认 `900 ms`，范围 `400–3000 ms`）；说完停顿后自动停录转写，并通过 DLL `100 ms` 高频轮询调用 `vc::heard(...)` 提前关闭 10 秒倒计时窗口，告别干等 10 秒，同时完整保留原版 MFD 与语音指令。
+  - **独立长按说话、松手立刻发送（`push_to_talk`）**：零额外驱动依赖，原生支持**方向盘/摇杆按键**（WinMM `joyGetPosEx`）、**Xbox 手柄按键**（动态加载 XInput）、**键盘按键**及**鼠标侧键（`X1`/`X2`）**，设置页内置**一键 5 秒按键录制绑定**；长按即录、松手保留 `220 ms` 尾音防吞字后立即发送（不弹原版 10 秒面板、不受 10 秒时长限制、含 30 秒卡键保护，**无需开启游戏内语音识别**）。
+  - **原版电台 / MFD 通话键经典模式（`game_talk_classic`）**：保留原有 10 秒倒计时或再按一次通话键关闭行为。
+  - **AI 电台**页同步展示当前 **语音触发模式（Voice Trigger）**、已绑定按键或 VAD 静音阈值。
 - **Windows 本地 SAPI TTS 24 kHz 升级（`v0.6.0`）**：输出采样率从 16 kHz 提升至 **`24 kHz` 16-bit 单声道 PCM**，与 `NaturalVoiceSAPIAdapter`（Edge / Azure 在线自然语音）原生采样率完美对齐，告别二次降采样音质损失。
 - **独立电台音量 / 增益调节（`v0.5.4`）**：在设置页支持 **`20%`–`400%`** 独立音量增益（软限幅防破音，保存后下一句语音立即生效，无需重启游戏），Swofty Core v2 下零重编码透传原生 `rd::Message::gain`，Core v1 下自动启用 `tanh` PCM 软限幅兜底。
 - **AI 电台防撞车排队 + 被抢占自动重播（`v0.5.2`）**：按真实音频时长追踪原版工程师播报（`speech.line` / `speech.line.timed` / `speech.line.end`），等待原版说完并冷却 **450ms** 后再开口；播报中被游戏突发语音抢麦打断时自动保留音频并在频道空闲后**重播（最多 2 次）**。
 - **可选一键静音原版工程师（`v0.5.2`）**：开启 **`Mute Stock Race Engineer Radio (F1 25)`** 即可彻底静音原版工程师 TR（游戏内约 4 秒热生效无需重启，卸载插件时自动恢复）。
-- **原生通话键接管 & 无麦快捷呼叫**：按方向盘/手柄原生 Talk 键即可直接开口用中/英文提问（原版指令如 `Box this lap` 依然照常生效）；无麦时可通过游戏内 `AI ENGINEER` MFD 页一键触发 `AI SETUP DIAG` / `AI PIT & WEATHER` / `AI PACE & ERS`。内置 WinMM `waveIn*` 独立录音线程与 **`Test Mic & STT (3s)`** 一键测麦诊断。
+- **无麦快捷呼叫 & 测麦诊断**：无麦时可通过游戏内 `AI ENGINEER` MFD 页一键触发 `AI SETUP DIAG` / `AI PIT & WEATHER` / `AI PACE & ERS`；内置 WinMM `waveIn*` 独立录音线程与 **`Test Mic & STT (3s)`** 一键测麦诊断。
 
 ### 6. 多 CLI Agent 接入、一键 MCP 与原生多模态音频直传（`v0.5.0`）
 | 接入模式 | 支持后端 | 核心能力 |
@@ -125,15 +130,16 @@ flowchart LR
 | **MCP Only** | 任意外部 MCP 客户端 | 提供 **10 个 MCP Tools**、**5 个 Resources** 与 `GET /api/v1/events` SSE 实时事件流，支持 Streamable HTTP（`127.0.0.1:20779/mcp`）与 `--mcp` Stdio 双模式。 |
 | **Both** | CLI / API + 外部 MCP | 同时启用游戏内语音自动回复与外部 MCP 深度分析。 |
 
-### 7. 自动 MFD 与车库手动调校清晰分界（`v0.5.1`）
-严格区分可实时写入游戏的指令与车库手动调校，杜绝 AI 在电台里误称车库滑块已自动写入游戏：
+### 7. 诚实 MFD 执行边界 & 进站换前翼提醒（`v0.5.1` / `v0.6.3`）
+仅自动执行走 F1 25 原生通道、会与游戏内 MFD 画面 100% 同步的项目，彻底杜绝 MFD 画面与底层物理割裂或差速器反复重发：
 
 | `AI Commands` 分组 | 执行方式 | 覆盖项目 |
 | :--- | :--- | :--- |
-| **LIVE MFD / PIT STOP** | 游戏主线程 / 进站队列自动执行生效 | 刹车平衡、开油/收油差速器、燃油模式、下一次进站轮胎配方（全雨/半雨/软/中/硬）、进站前翼微调（`up`/`down`/`balance`）、下一次进站胎压、`Box` 本圈进站、策略弹窗确认/保持 |
-| **GARAGE SETUP** | 需玩家在 F1 25 车库调校界面手动修改（`实时遥测`页同步逐项对照亮绿 + `Mark as Applied` 上方明确提醒） | 前后翼角度、悬挂、防倾杆、车身高度、倾角/前束、刹车压力、发动机制动、配重、初始油量 |
-| **DRIVER WHEEL / ADVISORY** | 车手方向盘操作与策略建议 | ERS 部署模式建议与赛道驾驶建议 |
+| **LIVE MFD / PIT STOP** | 走 F1 25 游戏原生通道自动执行生效（与 MFD 画面完全同步） | 燃油模式（`set_fuel_mix`）、`Box` 本圈进站、下一次进站轮胎配方（全雨/半雨/软/中/硬）、正赛进站前翼微调（`up`/`down`/`balance`）、下一次进站胎压（`queue_setup_step`）、策略弹窗确认/保持 |
+| **GARAGE SETUP** | 需玩家在 F1 25 车库调校界面手动修改（`实时遥测`页同步逐项对照亮绿 + `Mark as Applied` 上方明确提醒） | 前后翼角度、悬挂、防倾杆、车身高度、倾角/前束、刹车压力、发动机制动、**减速差速器**、配重、初始油量 |
+| **DRIVER WHEEL / ADVISORY** | AI 工程师直接口播引导你在方向盘/MFD 调节（`实时遥测`页同样支持 `当前值 → 建议值` 实时对照亮绿） | **刹车平衡**、**加速差速器**、ERS 部署模式建议与赛道驾驶建议 |
 
+- **进站「更换前翼（自动 / 是 / 否）」主动提醒（`v0.6.3`）**：针对 F1 25 进站页默认「自动」常跳过轻中度前翼损伤（且无语音/API 开关）的痛点，AI 决定进站换前翼时会主动口播提醒你将 MFD 进站页切到 **「是」**，若决定保留轻伤前翼以省约 7 秒则提醒切到 **「否」**。
 - **非正赛自动过滤无效前翼指令**：练习赛 / 排位赛 / 计时赛自动过滤仅正赛进站可用的 `wing:*` 语音指令，消除 `voice:'wing:up' -> not active` 报错噪音；面板自动去重并对失败/未激活日志告警高亮。
 
 ### 8. 双协议 60Hz 遥测清洗与精简存储（`summary.json` & `hotlap.csv`）
@@ -149,20 +155,20 @@ flowchart LR
    - 打开 **Swofty Launcher → Addons** 安装该文件，并在**单人离线 Profile** 中开启。
    - 打开左侧边栏 **AI 工程师（AI Engineer）**（界面自动跟随启动器语言显示中/英文），确认状态显示 `LISTENING :20777` 与 `MCP :20779`。
 
-2. **在 F1 25 开启 UDP 遥测与语音识别**
+2. **在 F1 25 开启 UDP 遥测（按需开启语音识别）**
    - 进入 F1 25 → `Settings → Telemetry Settings`：
      - `UDP Telemetry`：**On** ｜ `UDP Broadcast Mode`：**Off**
      - `UDP IP Address`：`127.0.0.1` ｜ `UDP Port`：`20777`
      - `UDP Send Rate`：`60Hz` ｜ `UDP Format`：`2025`（或 `2026`）
-   - 开启游戏内 **语音识别（Speech Recognition）**，启用方向盘电台通话键接管。
+   - 若使用 **原版电台键模式（`game_talk_vad` / `game_talk_classic`）**，请开启游戏内 **语音识别（Speech Recognition）**；若使用 **独立长按说话（`push_to_talk`）**，直接在设置页一键绑定方向盘/手柄/键盘/鼠标按键即可，**无需开启游戏语音识别**。
 
-3. **配置 AI 模式、角色卡、赛事记忆与语音电台**
+3. **配置 AI 模式、语音触发、角色卡与电台**
    - 打开 **设置（Settings）**：
      - 点击 **选择目录…** 设置导出目录，并选择接入模式（**CLI Agent** / **DeepSeek & OpenAI API** / **MCP Only** / **Both**）。
      - **CLI 模式**：点击 **Detect CLI & Fetch Models** 探测路径与模型，再点击 **Auto-Register MCP & Permissions** 一键注册 MCP。
      - **API 模式**：填入 Base URL 与 API Key，点击 **Verify API & Fetch Models** 选择模型，也可开启 **原生多模态音频直传**。
      - **角色卡与赛事记忆**：按需开启 **工程师角色卡（`.md`）** 与 **赛事记忆**，享受赛后冷却圈点评、长期记忆库自动维护与 BM25 按需回忆。
-     - **语音与电台**：选择 STT/TTS（24 kHz SAPI/OneCore 或云端），调节 **电台音量增益（20%–400%）**，并可按需开启 **静音游戏原版工程师电台**。
+     - **语音与电台**：按偏好选择 **语音触发方式**（说完自动发 / 独立长按说话 / 原版经典）与 STT/TTS（24 kHz SAPI/OneCore 或云端），调节 **电台音量增益（20%–400%）**，并可按需开启 **静音游戏原版工程师电台**。
 
 4. **免开游戏一键测试**
    - 进入 **电台与 AI（Radio & AI）** 标签页，直接点击 **`Test Mic & STT (3s)`** 或发送测试文本消息，无需启动 F1 25 即可验证整条链路。
@@ -198,6 +204,8 @@ cargo test
 
 | 版本 | 核心更新 |
 | :--- | :--- |
+| **[v0.6.3](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.3)** | 诚实 MFD 执行边界（移除绕过 MFD 界面直写底层内存的刹车平衡与差速器，改为方向盘/车库建议项消除画面割裂与反复重发，完整保留燃油/进站/换胎/前翼微调/胎压等原生自动项）+ 进站更换前翼（自动/是/否）主动口播提醒。 |
+| **[v0.6.2](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.2)** | 三档可切换游戏内语音触发方式：原版电台键 + Live VAD 说完自动发（提前关闭 10 秒倒计时）、独立长按说话松手即发（原生支持方向盘/手柄/键盘/鼠标一键 5 秒绑键，无需开游戏语音识别）、原版经典模式。 |
 | **[v0.6.1](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.1)** | 实时遥测页 AI 改车建议逐项对照（`当前值 → 建议值` + 车库拉杆到位自动亮绿 `✓ 已匹配`）、赛前汇报与进站窗口提醒（8 大自动策略）、完赛冷却圈语音点评与 `driver_profile.md` 长期记忆库自动维护（双区隔离保留手写备忘 + `race_memory.update_profile`）、全新 `icon.png` 插件图标、默认关闭逐圈 CSV 归档精简磁盘占用。 |
 | **[v0.6.0](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.6.0)** | 全界面自动跟随 Swofty 中英双语、工程师角色卡管理（`.md` 最高 8,000 字）、角色隔离本地 Markdown 赛事记忆 + 零 Token 赛后总结 + 中英 BM25 按需回忆（第 10 个 MCP 工具 `race_memory` + API 工具调用）、Windows SAPI 24 kHz 高音质 TTS。 |
 | **[v0.5.4](https://github.com/TAsteroid/F1-25-telemetry-record/releases/tag/v0.5.4)** | 游戏内 AI 电台音量 / 增益独立调节（`20%`–`400%` 软限幅防破音，免重启立即生效）。 |
