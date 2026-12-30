@@ -45,21 +45,6 @@ fn summarize_live_actions(actions: &LiveGameActions) -> Option<String> {
         return None;
     }
     let mut parts = Vec::new();
-    if actions.brake_bias_ratio > 0.0 {
-        parts.push(format!("BB={:.0}%", actions.brake_bias_ratio * 100.0));
-    }
-    if actions.diff_on_throttle_ratio > 0.0 {
-        parts.push(format!(
-            "DiffOn={:.0}%",
-            actions.diff_on_throttle_ratio * 100.0
-        ));
-    }
-    if actions.diff_off_throttle_ratio > 0.0 {
-        parts.push(format!(
-            "DiffOff={:.0}%",
-            actions.diff_off_throttle_ratio * 100.0
-        ));
-    }
     if !actions.fuel_mix.is_empty() {
         parts.push(format!("Fuel={}", actions.fuel_mix));
     }
@@ -238,11 +223,11 @@ fn format_auto_strategy_prompt(trigger: &AutoStrategyTrigger, is_en: bool) -> St
         } => {
             if is_en {
                 format!(
-                    "[AUTO STRATEGY | NEW CAR DAMAGE on Lap {lap}/{total_laps}: {detail}] Assess pace/balance impact, whether an immediate pit stop for repair/wing or tyre change is justified, and caution notes."
+                    "[AUTO STRATEGY | NEW CAR DAMAGE on Lap {lap}/{total_laps}: {detail}] Assess pace/balance impact, whether an immediate pit stop for repair/wing or tyre change is justified, and caution notes. Remember: F1 25 defaults MFD Replace Front Wing to Auto (which often skips light wing damage); if you decide to replace the front wing at the pit stop, explicitly tell the driver to switch MFD Replace Front Wing to Yes (or to No if keeping the wing to save ~7s)."
                 )
             } else {
                 format!(
-                    "[自动策略播报 | 第{lap}/{total_laps}圈 新增车损：{detail}] 请评估对配速与平衡的影响，判断是否需要立刻进站维修/换翼或换胎，并给出驾驶注意事项。"
+                    "[自动策略播报 | 第{lap}/{total_laps}圈 新增车损：{detail}] 请评估对配速与平衡的影响，判断是否需要立刻进站维修/换翼或换胎，并给出驾驶注意事项。注意：游戏内 MFD「更换前翼」默认为自动（轻中度损伤经常不会自动换）；若决定进站换前翼，务必提醒车手手动把 MFD 更换前翼切到「是」（若决定不换以节省约7秒，提醒切到「否」）。"
                 )
             }
         }
@@ -353,11 +338,11 @@ fn format_auto_strategy_prompt(trigger: &AutoStrategyTrigger, is_en: bool) -> St
             };
             if is_en {
                 format!(
-                    "[AUTO STRATEGY | PIT WINDOW NEXT LAP (now on Lap {current_lap}/{total_laps}, ideal pit Lap {ideal_lap}, latest Lap {latest_lap}{rejoin_en})] Remind the driver that the pit window opens next lap. Evaluate live tyre wear/temps, spare compounds, weather forecast, and traffic/undercut vs overcut to advise whether to box next lap or adjust."
+                    "[AUTO STRATEGY | PIT WINDOW NEXT LAP (now on Lap {current_lap}/{total_laps}, ideal pit Lap {ideal_lap}, latest Lap {latest_lap}{rejoin_en})] Remind the driver that the pit window opens next lap. Evaluate live tyre wear/temps, spare compounds, weather forecast, front-wing damage (if damaged, remind driver to set MFD Replace Front Wing to Yes or No instead of Auto), and traffic/undercut vs overcut to advise whether to box next lap or adjust."
                 )
             } else {
                 format!(
-                    "[自动策略播报 | 进站前一圈提醒（当前第{current_lap}/{total_laps}圈，理想第{ideal_lap}圈进站，最晚第{latest_lap}圈{rejoin_zh}）] 请提醒车手下一圈即将进入进站窗口，结合当前四轮胎耗/胎温、可用备胎、天气预报以及前后车距，给出按计划下圈进站、提前Undercut或延后Overcut的明确建议。"
+                    "[自动策略播报 | 进站前一圈提醒（当前第{current_lap}/{total_laps}圈，理想第{ideal_lap}圈进站，最晚第{latest_lap}圈{rejoin_zh}）] 请提醒车手下一圈即将进入进站窗口，结合当前四轮胎耗/胎温、可用备胎、天气预报、前翼车损（若有前翼损伤务必提醒手动把 MFD「更换前翼」切为「是」或「否」而非默认自动）以及前后车距，给出按计划下圈进站、提前Undercut或延后Overcut的明确建议。"
                 )
             }
         }
@@ -1263,6 +1248,17 @@ pub fn execute_mfd_strategy_command(
     if live_actions.is_empty() && spoken_text.is_none() {
         if !skipped.is_empty() {
             return Err(skipped.join(" "));
+        }
+        let had_wheel_or_garage_diff = pit_strategy_patch.as_ref().is_some_and(|p| {
+            p.brake_bias_pct.is_some()
+                || p.diff_on_throttle_pct.is_some()
+                || p.diff_off_throttle_pct.is_some()
+        });
+        if had_wheel_or_garage_diff {
+            return Err(
+                "Brake bias and differentials are NOT auto-executed in-game (Swofty raw physics writes do not sync F1 25's MFD HUD). Tell the driver verbally to dial brake bias / on-throttle diff on their wheel/MFD (or adjust off-throttle diff in the garage), and pass target setup values in reply_to_radio.car_setup_patch."
+                    .to_string(),
+            );
         }
         return Err("No executable MFD/pit actions or voice commands were specified.".to_string());
     }

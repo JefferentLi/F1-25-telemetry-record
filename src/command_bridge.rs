@@ -85,6 +85,9 @@ impl CarSetupPatch {
         if self.rear_wing.is_some() {
             out.push("rear_wing");
         }
+        if self.off_throttle_diff_pct.is_some() {
+            out.push("off_throttle_diff_pct");
+        }
         if self.front_camber.is_some() {
             out.push("front_camber");
         }
@@ -133,6 +136,19 @@ impl CarSetupPatch {
         out
     }
 
+    /// List driver steering-wheel / MFD manual fields (adjustable on-track by the driver or in the garage,
+    /// NOT auto-written by `ai_engineer_radio.dll` so F1 25's MFD HUD never desyncs).
+    pub fn wheel_advisory_field_names(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.brake_bias_pct.is_some() {
+            out.push("brake_bias_pct");
+        }
+        if self.on_throttle_diff_pct.is_some() {
+            out.push("on_throttle_diff_pct");
+        }
+        out
+    }
+
     /// Returns true if any garage-only fields (not live-executable via MFD/pit APIs) are specified.
     pub fn has_garage_only_fields(&self) -> bool {
         !self.garage_only_field_names().is_empty()
@@ -142,29 +158,32 @@ impl CarSetupPatch {
 /// Execution category for a `SetupDiffItem` displayed in the Swofty AI Commands tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffCategory {
-    /// Executed automatically in-game by `ai_engineer_radio.dll` (on-track MFD or pit-stop queue).
+    /// Executed automatically in-game by `ai_engineer_radio.dll` (native F1 25 MFD or pit-stop channels).
     LiveMfdOrPit,
     /// Must be adjusted manually by the player in F1 25's Garage Car Setup screen.
     GarageManual,
-    /// Driver steering-wheel / advisory recommendation (e.g. ERS deploy mode).
+    /// Driver steering-wheel / MFD advisory recommendation (e.g. ERS deploy mode, brake bias, on-throttle diff).
     Advisory,
 }
 
-/// Classify a diff item into Live MFD/Pit (auto), Garage Setup (manual), or Advisory.
+/// Classify a diff item into Live MFD/Pit (auto), Garage Setup (manual), or Driver Wheel Advisory.
 pub fn classify_diff_field(field: &str, apply_mode: &str) -> DiffCategory {
-    if field == "pit.target_ers_deploy_mode" {
+    if matches!(
+        field,
+        "pit.target_ers_deploy_mode" | "mfd.brake_bias_pct" | "mfd.diff_on_throttle_pct"
+    ) {
         return DiffCategory::Advisory;
+    }
+    if field == "mfd.diff_off_throttle_pct" {
+        return DiffCategory::GarageManual;
     }
     if field.starts_with("mfd.") || field.starts_with("pit.") {
         return DiffCategory::LiveMfdOrPit;
     }
     if !apply_mode.eq_ignore_ascii_case("manual")
-        && matches!(
-            field,
-            "brake_bias_pct" | "on_throttle_diff_pct" | "off_throttle_diff_pct"
-        )
+        && matches!(field, "brake_bias_pct" | "on_throttle_diff_pct")
     {
-        return DiffCategory::LiveMfdOrPit;
+        return DiffCategory::Advisory;
     }
     DiffCategory::GarageManual
 }
@@ -180,13 +199,13 @@ pub struct PitStrategyPatch {
     pub target_tyre_compound: Option<String>,
     pub target_ers_deploy_mode: Option<String>,
     pub target_fuel_mix: Option<String>,
-    /// Instant live MFD brake bias percentage (50..70).
+    /// Advisory target brake bias percentage (50..70) — driver dials manually on steering wheel/MFD.
     #[serde(default)]
     pub brake_bias_pct: Option<u8>,
-    /// Instant live MFD on-throttle differential percentage (10..100).
+    /// Advisory target on-throttle differential percentage (10..100) — driver dials manually on steering wheel/MFD.
     #[serde(default)]
     pub diff_on_throttle_pct: Option<u8>,
-    /// Instant live MFD off-throttle differential percentage (10..100).
+    /// Advisory target off-throttle differential percentage (10..100) — manual garage setup item.
     #[serde(default)]
     pub diff_off_throttle_pct: Option<u8>,
     pub box_this_lap: Option<bool>,
@@ -382,7 +401,7 @@ impl CommandBridge {
     }
 
     /// Record execution feedback sent back by `native/ai_engineer_radio.dll`.
-    /// Marks the command `Applied` when all live actions succeeded and no garage-only setup fields remain.
+    /// Marks the command `Applied` when all live actions succeeded and no manual garage or driver-wheel fields remain.
     pub fn record_execution_result(
         &mut self,
         command_id: &str,
@@ -394,11 +413,16 @@ impl CommandBridge {
         for cmd in &mut self.commands {
             if cmd.command_id == command_id {
                 cmd.execution_results.extend(results.clone());
-                let has_garage_only = cmd
+                let has_manual_or_advisory = cmd
                     .car_setup_patch
                     .as_ref()
-                    .is_some_and(CarSetupPatch::has_garage_only_fields);
-                if all_ok && !has_garage_only {
+                    .is_some_and(CarSetupPatch::has_any_field)
+                    || cmd.pit_strategy_patch.as_ref().is_some_and(|p| {
+                        p.brake_bias_pct.is_some()
+                            || p.diff_on_throttle_pct.is_some()
+                            || p.diff_off_throttle_pct.is_some()
+                    });
+                if all_ok && !has_manual_or_advisory {
                     cmd.status = CommandStatus::Applied;
                 }
                 found = true;

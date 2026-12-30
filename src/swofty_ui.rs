@@ -2033,6 +2033,17 @@ fn build_commands_tab(guard: &AppState, engine_connected: bool, zh: bool) -> Vec
                             "tone": "warn"
                         }
                     }));
+                } else if !advisory_diff_facts.is_empty() {
+                    detail_blocks.push(json!({
+                        "text": {
+                            "text": tr(
+                                zh,
+                                "Driver wheel / MFD items (brake bias, on-throttle diff, ERS) are advisory only so F1 25's MFD HUD stays in sync — dial them manually on your wheel/MFD.",
+                                "方向盘 / MFD 项目（刹车平衡、加速差速器、ERS）仅为驾驶建议，不会后台改写底层内存以防 MFD 画面不同步——请在方向盘/MFD 上手动调节。"
+                            ),
+                            "tone": "muted"
+                        }
+                    }));
                 }
                 detail_blocks.push(json!({
                     "buttons": [{
