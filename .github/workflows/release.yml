@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.6.2)"
+        description: "Release tag (e.g. v0.6.3)"
         required: true
-        default: "v0.6.2"
+        default: "v0.6.3"
 
 permissions:
   contents: write
@@ -132,21 +132,24 @@ jobs:
           gh release create "$TAG_NAME" \
             tasteroid.ai-engineer-telemetry.swoftyaddon \
             SHA256SUMS.txt \
-            --title "$TAG_NAME — F1 25 AI Engineer Telemetry (Switchable Voice Trigger: Push-to-Talk & Live VAD Auto-Send)" \
+            --title "$TAG_NAME — F1 25 AI Engineer Telemetry (Honest MFD Execution Boundary & Pit Front-Wing Auto/Yes/No Reminder)" \
             --notes "## 安装方式（Windows + Swofty Launcher）
           1. 下载下方附件 \`tasteroid.ai-engineer-telemetry.swoftyaddon\`。
           2. 打开 **Swofty Launcher** → **Addons** 页面安装该文件并在单人离线 Profile 中启用（含游戏内原生电台/MFD DLL，联机请切回原版 Profile）。
           3. 插件界面自动跟随 **Swofty Launcher 语言设置**（中文/英文免重启实时切换）；在 **设置（Settings）** 页可按需配置语音触发模式（长按说话 / 说完自动发 / 原版经典）、CLI Agent / API、语音识别与 24 kHz 本地 TTS 播报，以及工程师角色卡与赛事记忆。
           4. 在 F1 25 开启 UDP 遥测（\`127.0.0.1:20777\`，支持 \`2025\` 与 \`2026\` 格式）；使用游戏内电台键模式时开启游戏内语音识别，使用独立长按说话（PTT）模式时可直接绑定方向盘/手柄/键盘/鼠标按键无需开启游戏语音识别。
 
-          ## 本次更新（v0.6.2）
-          - **三档可切换的游戏内语音触发方式（Settings → AI 电台与语音 → 语音触发方式）**：
-            - **原版电台 / MFD 通话键 + 说完自动发送（\`game_talk_vad\`，默认）**：继续使用 F1 25 原版方向盘电台按键，录音阶段新增实时语音活动检测（Live VAD）与可调说完静音判定时长（\`voice_vad_silence_ms\`，默认 \`900 ms\`，支持 \`400–3000 ms\`）；说完停顿后自动停录转写，并通过 DLL \`100 ms\` 高频轮询即时调用游戏内 \`vc::heard(...)\` 提前关闭 10 秒倒计时窗口，告别干等 10 秒，同时完整保留原版 MFD 与语音指令；
-            - **独立长按说话、松手立刻发送（\`push_to_talk\`）**：零额外驱动依赖，原生支持**方向盘/摇杆按键**（WinMM \`joyGetPosEx\`）、**Xbox 手柄按键**（动态加载 XInput）、**键盘按键**及**鼠标侧键（X1/X2）**；设置页内置**一键 5 秒按键录制绑定**与清除按钮，长按即录、松手保留 \`220 ms\` 尾音防吞字后立即转写并直发 AI 工程师（不弹出原版 10 秒面板、也不受 10 秒单次时长限制，含 30 秒卡键保护）；
-            - **原版电台 / MFD 通话键（经典 10 秒，\`game_talk_classic\`）**：保留原有行为，需等游戏 10 秒倒计时结束或再按一次通话键关闭。
-          - **电台总控页状态透出**：**AI 电台**页新增当前 **语音触发模式（Voice Trigger）** 实时状态显示（展示当前模式、已绑定按键或 VAD 静音阈值）。
+          ## 本次更新（v0.6.3）
+          - **修复 MFD 画面不同步与差速器假成功重发（诚实 MFD 执行边界）**：
+            - 移除了原生 DLL 中绕过游戏 MFD 控制器直接写底层物理内存的刹车平衡（\`brake_bias\`）与加速/减速差速器（\`diff_on_throttle\` / \`diff_off_throttle\`）逻辑，彻底消除“日志报 \`ok\` 但游戏 MFD 画面没变、差速器 UDP 未更新导致 AI 反复重发”的问题；
+            - **完整保留所有走 F1 25 原生通道的自动执行项**：燃油模式（\`set_fuel_mix\`）、本圈进站（\`Box\`）、下次进站换胎配方（\`tyre:*\`）、正赛进站前翼微调（\`wing:*\`）、下次进站胎压（\`queue_setup_step\`）与策略确认/保持；
+            - **刹车平衡**与**加速差速器**统一归类为 **方向盘操作 / 驾驶建议（\`DiffCategory::Advisory\`）**，**减速差速器**归类为 **车库调教（\`DiffCategory::GarageManual\`）**；AI 工程师将直接口播引导你在方向盘手动调节（同时实时遥测页 **当前车辆调教** 卡片仍支持 \`当前值 → 建议值\` 实时对照与自动 \`✓ 已匹配\`）。
+          - **进站「更换前翼（自动 / 是 / 否）」手动 MFD 提醒**：
+            - 针对 F1 25 进站策略里 **更换前翼** 默认为 **「自动」**（轻中度损伤时游戏经常跳过不换，且游戏无对应语音/API 开关）的痛点，在 CLI/API 动作边界以及车损、进站窗口自动策略提示词中加入明确指引：
+            - 当 AI 工程师决定进站换前翼时，会主动口播提醒你进站前在 MFD 进站页手动将「更换前翼」从 **「自动」** 切到 **「是」**；若决定保留轻伤前翼以省约 7 秒，也会提醒切到 **「否」**。
 
-          ### 近期延续特性（v0.4.0 – v0.6.1）
+          ### 近期延续特性（v0.4.0 – v0.6.2）
+          - **v0.6.2**：三档可切换游戏内语音触发模式（原版电台键 + Live VAD 说完自动发免等 10 秒 / 独立长按说话松手即发支持方向盘手柄键鼠一键绑键 / 原版经典模式）。
           - **v0.6.1**：实时遥测页 AI 改车建议逐项对照与自动匹配、赛前自动策略汇报（暖胎圈/发车格）与进站窗口提前/最终提醒、完赛冷却圈语音点评与 \`driver_profile.md\` 长期记忆库自动维护、全新 \`256×256\` 插件图标、默认关闭逐圈原始 CSV 归档。
           - **v0.6.0**：插件全 5 页中英双语（自动跟随 Swofty Launcher 语言）、工程师角色卡管理（\`.md\` 8,000 字符 + 默认关闭总开关）、角色专属按需本地赛事记忆（BM25 检索 + MCP/Function Calling）、Windows SAPI 24 kHz 音质升级。
           - **v0.5.0 – v0.5.4**：多 CLI Agent（Antigravity / Claude Code / Codex / Gemini CLI）+ 一键自动注册 MCP、API 原生多模态音频直传、赛道 MFD 与车库手动调校边界清晰化、AI 电台防撞车与一键静音原版工程师、天气/降雨预报自动策略、电台音量增益独立调节（\`20%\`–\`400%\`）。

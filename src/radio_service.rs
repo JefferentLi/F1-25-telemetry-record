@@ -223,11 +223,11 @@ fn format_auto_strategy_prompt(trigger: &AutoStrategyTrigger, is_en: bool) -> St
         } => {
             if is_en {
                 format!(
-                    "[AUTO STRATEGY | NEW CAR DAMAGE on Lap {lap}/{total_laps}: {detail}] Assess pace/balance impact, whether an immediate pit stop for repair/wing or tyre change is justified, and caution notes."
+                    "[AUTO STRATEGY | NEW CAR DAMAGE on Lap {lap}/{total_laps}: {detail}] Assess pace/balance impact, whether an immediate pit stop for repair/wing or tyre change is justified, and caution notes. Remember: F1 25 defaults MFD Replace Front Wing to Auto (which often skips light wing damage); if you decide to replace the front wing at the pit stop, explicitly tell the driver to switch MFD Replace Front Wing to Yes (or to No if keeping the wing to save ~7s)."
                 )
             } else {
                 format!(
-                    "[自动策略播报 | 第{lap}/{total_laps}圈 新增车损：{detail}] 请评估对配速与平衡的影响，判断是否需要立刻进站维修/换翼或换胎，并给出驾驶注意事项。"
+                    "[自动策略播报 | 第{lap}/{total_laps}圈 新增车损：{detail}] 请评估对配速与平衡的影响，判断是否需要立刻进站维修/换翼或换胎，并给出驾驶注意事项。注意：游戏内 MFD「更换前翼」默认为自动（轻中度损伤经常不会自动换）；若决定进站换前翼，务必提醒车手手动把 MFD 更换前翼切到「是」（若决定不换以节省约7秒，提醒切到「否」）。"
                 )
             }
         }
@@ -338,11 +338,11 @@ fn format_auto_strategy_prompt(trigger: &AutoStrategyTrigger, is_en: bool) -> St
             };
             if is_en {
                 format!(
-                    "[AUTO STRATEGY | PIT WINDOW NEXT LAP (now on Lap {current_lap}/{total_laps}, ideal pit Lap {ideal_lap}, latest Lap {latest_lap}{rejoin_en})] Remind the driver that the pit window opens next lap. Evaluate live tyre wear/temps, spare compounds, weather forecast, and traffic/undercut vs overcut to advise whether to box next lap or adjust."
+                    "[AUTO STRATEGY | PIT WINDOW NEXT LAP (now on Lap {current_lap}/{total_laps}, ideal pit Lap {ideal_lap}, latest Lap {latest_lap}{rejoin_en})] Remind the driver that the pit window opens next lap. Evaluate live tyre wear/temps, spare compounds, weather forecast, front-wing damage (if damaged, remind driver to set MFD Replace Front Wing to Yes or No instead of Auto), and traffic/undercut vs overcut to advise whether to box next lap or adjust."
                 )
             } else {
                 format!(
-                    "[自动策略播报 | 进站前一圈提醒（当前第{current_lap}/{total_laps}圈，理想第{ideal_lap}圈进站，最晚第{latest_lap}圈{rejoin_zh}）] 请提醒车手下一圈即将进入进站窗口，结合当前四轮胎耗/胎温、可用备胎、天气预报以及前后车距，给出按计划下圈进站、提前Undercut或延后Overcut的明确建议。"
+                    "[自动策略播报 | 进站前一圈提醒（当前第{current_lap}/{total_laps}圈，理想第{ideal_lap}圈进站，最晚第{latest_lap}圈{rejoin_zh}）] 请提醒车手下一圈即将进入进站窗口，结合当前四轮胎耗/胎温、可用备胎、天气预报、前翼车损（若有前翼损伤务必提醒手动把 MFD「更换前翼」切为「是」或「否」而非默认自动）以及前后车距，给出按计划下圈进站、提前Undercut或延后Overcut的明确建议。"
                 )
             }
         }
