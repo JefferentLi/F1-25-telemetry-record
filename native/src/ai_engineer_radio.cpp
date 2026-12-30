@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // In-game Swofty Engine Plugin for F1 25 AI Engineer Telemetry (v0.6.2).
 // Bridges F1 25's native voice recogniser, MFD quick actions, team radio channel,
-// and live MFD / pit-stop controls (brake bias, differential, fuel mix, pit tyre pressures,
+// and native-channel live MFD / pit-stop controls (fuel mix, pit tyre pressures,
 // next pit tyre compound, front wing adjust, Box This Lap) with the companion Rust helper.
 
 #ifndef NOMINMAX
@@ -74,9 +74,6 @@ struct QueuedVoiceStep {
 
 struct PendingActionBatch {
     std::string command_id;
-    float brake_bias_ratio = 0.0f;
-    float diff_on_throttle_ratio = 0.0f;
-    float diff_off_throttle_ratio = 0.0f;
     std::string fuel_mix;
     std::array<float, 4> pit_tyre_pressure_psi{0.0f, 0.0f, 0.0f, 0.0f}; // [rl, rr, fl, fr]
     std::deque<QueuedVoiceStep> voice_steps;
@@ -569,8 +566,7 @@ void enqueue_task(WorkerTask task)
 
 void enqueue_action_batch(PendingActionBatch batch)
 {
-    bool has_work = batch.brake_bias_ratio > 0.0f || batch.diff_on_throttle_ratio > 0.0f ||
-                    batch.diff_off_throttle_ratio > 0.0f || !batch.fuel_mix.empty() || !batch.voice_steps.empty();
+    bool has_work = !batch.fuel_mix.empty() || !batch.voice_steps.empty();
     for (float p : batch.pit_tyre_pressure_psi) {
         if (p > 0.0f) {
             has_work = true;
@@ -723,8 +719,7 @@ std::vector<std::string> resolve_voice_candidates(const std::string &token, cons
 
 void execute_immediate_mfd_actions(PendingActionBatch &batch)
 {
-    bool needs_car = batch.brake_bias_ratio > 0.0f || batch.diff_on_throttle_ratio > 0.0f ||
-                     batch.diff_off_throttle_ratio > 0.0f || !batch.fuel_mix.empty();
+    bool needs_car = !batch.fuel_mix.empty();
     bool has_pit_psi = false;
     for (float p : batch.pit_tyre_pressure_psi) {
         if (p > 0.0f) {
@@ -745,36 +740,6 @@ void execute_immediate_mfd_actions(PendingActionBatch &batch)
         return;
     }
     const cars::live::Car &car = *car_opt;
-
-    if (batch.brake_bias_ratio > 0.0f) {
-        auto r = car.set(cars::live::Field::brakes_bias, batch.brake_bias_ratio);
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "mfd.brake_bias=%.0f%% -> %s", batch.brake_bias_ratio * 100.0f,
-                      car_result_name(r));
-        batch.results.emplace_back(buf);
-        if (r != swofty::Result::ok)
-            batch.all_ok = false;
-    }
-
-    if (batch.diff_on_throttle_ratio > 0.0f) {
-        auto r = car.set(cars::live::Field::diff_on_throttle, batch.diff_on_throttle_ratio);
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "mfd.diff_on_throttle=%.0f%% -> %s", batch.diff_on_throttle_ratio * 100.0f,
-                      car_result_name(r));
-        batch.results.emplace_back(buf);
-        if (r != swofty::Result::ok)
-            batch.all_ok = false;
-    }
-
-    if (batch.diff_off_throttle_ratio > 0.0f) {
-        auto r = car.set(cars::live::Field::diff_off_throttle, batch.diff_off_throttle_ratio);
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "mfd.diff_off_throttle=%.0f%% -> %s", batch.diff_off_throttle_ratio * 100.0f,
-                      car_result_name(r));
-        batch.results.emplace_back(buf);
-        if (r != swofty::Result::ok)
-            batch.all_ok = false;
-    }
 
     if (!batch.fuel_mix.empty()) {
         std::optional<cars::live::FuelMix> mix;
@@ -1112,9 +1077,6 @@ void poll_outbound_radio()
     const auto &actions = val["live_actions"];
     if (actions.is_object()) {
         batch.command_id = std::string(actions["command_id"].as_string(""));
-        batch.brake_bias_ratio = static_cast<float>(actions["brake_bias_ratio"].as_double(0.0));
-        batch.diff_on_throttle_ratio = static_cast<float>(actions["diff_on_throttle_ratio"].as_double(0.0));
-        batch.diff_off_throttle_ratio = static_cast<float>(actions["diff_off_throttle_ratio"].as_double(0.0));
         batch.fuel_mix = std::string(actions["fuel_mix"].as_string(""));
 
         const auto &psi = actions["pit_tyre_pressure_psi"];

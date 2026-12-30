@@ -1237,10 +1237,10 @@ pub fn build_agy_radio_prompt_with_context(
 
     let action_rule = if allow_mfd_actions {
         concat!(
-            "2. Action boundaries (BE ACCURATE when speaking to the driver):\n",
-            "   - AUTO-APPLIED ON TRACK via `reply_to_radio` (`pit_strategy_patch`) or `execute_mfd_command`: brake bias, on/off-throttle differential, fuel mix (note: returning to the garage in Practice/Qualifying shows the saved garage preset, not on-track MFD edits).\n",
-            "   - AUTO-APPLIED AT RACE PIT STOP: next pit tyre compound, Box This Lap, next pit tyre pressures (`next_tyre_pressure_psi`), and front wing `up`/`down`/`balance` (Race sessions ONLY — Practice/Qualifying has no pit-stop wing voice command).\n",
-            "   - MANUAL IN GARAGE ONLY (NEVER claim these were auto-applied in-game!): `front_wing`, `rear_wing`, anti-roll bars, ride height, camber, toe, suspension, brake pressure, engine braking, tyre pressures, ballast, fuel load. Whenever you suggest ANY car setup change, ALWAYS pass the exact target numeric values in `car_setup_patch` inside `reply_to_radio` (or `propose_setup_change`) so Swofty's Live -> Active Car Setup card immediately shows side-by-side Current -> Suggested diffs for the driver to apply manually in the garage."
+            "2. Action boundaries (BE ACCURATE when speaking to the driver — NEVER claim manual items were auto-applied!):\n",
+            "   - AUTO-APPLIED IN-GAME via `reply_to_radio` (`pit_strategy_patch`) or `execute_mfd_command` (native F1 25 MFD/pit channels only): `target_fuel_mix` (Lean|Standard|Rich|Max), `target_tyre_compound` (Soft|Medium|Hard|Inter|Wet), `box_this_lap`, `next_tyre_pressure_psi`, `strategy_prompt_response` (confirm|keep), and Race-only pit-stop front wing (`up`/`down`/`balance` — NOT Practice/Qualifying).\n",
+            "   - DRIVER WHEEL / MFD MANUAL ONLY (NOT auto-written — tell the driver verbally to dial these on their steering wheel/MFD!): `brake_bias_pct`, `on_throttle_diff_pct`, and `target_ers_deploy_mode`.\n",
+            "   - MANUAL IN GARAGE ONLY (NEVER claim these were auto-applied in-game!): `off_throttle_diff_pct`, `front_wing`, `rear_wing`, anti-roll bars, ride height, camber, toe, suspension, brake pressure, engine braking, garage tyre pressures, ballast, fuel load. Whenever you suggest ANY car setup change (including brake bias or differentials), ALWAYS pass the exact target numeric values in `car_setup_patch` inside `reply_to_radio` (or `propose_setup_change`) so Swofty's Live -> Active Car Setup card immediately shows side-by-side Current -> Suggested diffs."
         )
     } else {
         "2. ADVISORY ONLY: Do NOT call `execute_mfd_command` and do NOT include MFD/pit-execution patches or `run_game_commands` in `reply_to_radio` — state recommendations verbally only."

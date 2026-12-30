@@ -45,21 +45,6 @@ fn summarize_live_actions(actions: &LiveGameActions) -> Option<String> {
         return None;
     }
     let mut parts = Vec::new();
-    if actions.brake_bias_ratio > 0.0 {
-        parts.push(format!("BB={:.0}%", actions.brake_bias_ratio * 100.0));
-    }
-    if actions.diff_on_throttle_ratio > 0.0 {
-        parts.push(format!(
-            "DiffOn={:.0}%",
-            actions.diff_on_throttle_ratio * 100.0
-        ));
-    }
-    if actions.diff_off_throttle_ratio > 0.0 {
-        parts.push(format!(
-            "DiffOff={:.0}%",
-            actions.diff_off_throttle_ratio * 100.0
-        ));
-    }
     if !actions.fuel_mix.is_empty() {
         parts.push(format!("Fuel={}", actions.fuel_mix));
     }
@@ -1263,6 +1248,17 @@ pub fn execute_mfd_strategy_command(
     if live_actions.is_empty() && spoken_text.is_none() {
         if !skipped.is_empty() {
             return Err(skipped.join(" "));
+        }
+        let had_wheel_or_garage_diff = pit_strategy_patch.as_ref().is_some_and(|p| {
+            p.brake_bias_pct.is_some()
+                || p.diff_on_throttle_pct.is_some()
+                || p.diff_off_throttle_pct.is_some()
+        });
+        if had_wheel_or_garage_diff {
+            return Err(
+                "Brake bias and differentials are NOT auto-executed in-game (Swofty raw physics writes do not sync F1 25's MFD HUD). Tell the driver verbally to dial brake bias / on-throttle diff on their wheel/MFD (or adjust off-throttle diff in the garage), and pass target setup values in reply_to_radio.car_setup_patch."
+                    .to_string(),
+            );
         }
         return Err("No executable MFD/pit actions or voice commands were specified.".to_string());
     }

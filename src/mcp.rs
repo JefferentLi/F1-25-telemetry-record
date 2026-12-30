@@ -141,7 +141,7 @@ pub fn tools_list_payload() -> Value {
             },
             {
                 "name": "propose_setup_change",
-                "description": "Validate and submit an AI Race Engineer car setup and/or pit-strategy adjustment to the Swofty Launcher AI Command Bridge. IMPORTANT EXECUTION BOUNDARY: (1) On-track MFD fields (brake bias, diff on/off, fuel mix) execute automatically while driving on track when native/ai_engineer_radio.dll is attached and apply_mode is not 'manual'. (2) Pit-stop fields (next pit tyre compound, next pit tyre pressures via queue_setup_step, box this lap, and Race-only next front wing adjust) apply at Race pit stops; pit-stop front-wing voice commands are skipped outside Race sessions (Practice/Qualifying/Time Trial). (3) Garage-only car_setup_patch sliders (front/rear wing, suspension, ARB, ride height, camber, toe, brake pressure, engine braking, garage tyre pressures, ballast, fuel load) CANNOT be auto-written into F1 25's Garage Car Setup screen — they are staged as MANUAL diffs in Swofty Launcher for the driver to apply in the garage. Never tell the driver garage sliders were auto-applied.",
+                "description": "Validate and submit an AI Race Engineer car setup and/or pit-strategy adjustment to the Swofty Launcher AI Command Bridge. IMPORTANT EXECUTION BOUNDARY: (1) Auto-executed in-game via native F1 25 channels when native/ai_engineer_radio.dll is attached and apply_mode is not 'manual': target_fuel_mix, target_tyre_compound, next_tyre_pressure_psi (at pit stop), box_this_lap, strategy_prompt_response, and Race-only next front wing adjust (skipped outside Race sessions). (2) Driver steering-wheel / MFD manual ONLY (NOT auto-written so MFD HUD never desyncs): brake_bias_pct, on_throttle_diff_pct, target_ers_deploy_mode — tell the driver verbally to dial these on their wheel/MFD. (3) Garage-only car_setup_patch sliders (off_throttle_diff_pct, front/rear wing, suspension, ARB, ride height, camber, toe, brake pressure, engine braking, garage tyre pressures, ballast, fuel load) CANNOT be auto-written into F1 25's Garage Car Setup screen — they are staged as MANUAL diffs in Swofty Launcher. Never tell the driver wheel or garage sliders were auto-applied.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -156,11 +156,11 @@ pub fn tools_list_payload() -> Value {
                         },
                         "car_setup_patch": {
                             "type": "object",
-                            "description": "Partial car setup fields to stage (all optional). Garage-only fields (front_wing, rear_wing, front_camber, rear_camber, front_toe, rear_toe, front_suspension, rear_suspension, front_anti_roll_bar, rear_anti_roll_bar, front_ride_height, rear_ride_height, brake_pressure_pct, engine_braking_pct, tyre_pressure_psi {rl,rr,fl,fr}, ballast, fuel_load_kg) are MANUAL ONLY in F1 25's Garage Car Setup screen. On-track MFD fields (brake_bias_pct, on_throttle_diff_pct, off_throttle_diff_pct) also execute live on track unless apply_mode='manual'."
+                            "description": "Partial car setup fields to stage (all optional). Garage-only fields (off_throttle_diff_pct, front_wing, rear_wing, front_camber, rear_camber, front_toe, rear_toe, front_suspension, rear_suspension, front_anti_roll_bar, rear_anti_roll_bar, front_ride_height, rear_ride_height, brake_pressure_pct, engine_braking_pct, tyre_pressure_psi {rl,rr,fl,fr}, ballast, fuel_load_kg) are MANUAL ONLY in F1 25's Garage Car Setup screen; brake_bias_pct and on_throttle_diff_pct are driver steering-wheel / MFD manual suggestions (displayed live in Active Car Setup, NOT auto-written)."
                         },
                         "pit_strategy_patch": {
                             "type": "object",
-                            "description": "Optional live on-track MFD & Race pit-stop strategy patch (auto-executed in-game): brake_bias_pct (50-70), diff_on_throttle_pct (10-100), diff_off_throttle_pct (10-100), target_fuel_mix (Lean|Standard|Rich|Max), next_tyre_pressure_psi ({rl,rr,fl,fr} at pit stop), next_front_wing_value (0-50, Race pit stop only), next_front_wing_action (up|down|balance, Race pit stop only — skipped in Practice/Qualifying/Time Trial), target_tyre_compound (Soft|Medium|Hard|Inter|Wet), box_this_lap (bool), strategy_prompt_response (confirm|keep), target_ers_deploy_mode (advisory only: None|Medium|Hotlap|Overtake)."
+                            "description": "Optional live native-channel MFD & Race pit-stop strategy patch (auto-executed in-game): target_fuel_mix (Lean|Standard|Rich|Max), next_tyre_pressure_psi ({rl,rr,fl,fr} at pit stop), next_front_wing_value (0-50, Race pit stop only), next_front_wing_action (up|down|balance, Race pit stop only — skipped in Practice/Qualifying/Time Trial), target_tyre_compound (Soft|Medium|Hard|Inter|Wet), box_this_lap (bool), strategy_prompt_response (confirm|keep). Driver-wheel advisory only (NOT auto-written): target_ers_deploy_mode (None|Medium|Hotlap|Overtake)."
                         }
                     },
                     "required": ["reason"],
@@ -169,7 +169,7 @@ pub fn tools_list_payload() -> Value {
             },
             {
                 "name": "execute_mfd_command",
-                "description": "Directly execute live in-race F1 25 MFD and pit-stop controls via the attached Swofty Native DLL (offline single-player). Supports instant on-track MFD (brake bias, on/off-throttle differential, fuel mix), Race pit-stop setup (tyre compound Soft/Medium/Hard/Inter/Wet, Race-only front wing up/down/balance, next pit tyre pressures via Swofty queue_setup_step, box this lap), strategy prompt confirm/keep, arbitrary active F1 25 voice commands, and an optional spoken team-radio confirmation. Note: Garage Car Setup sliders cannot be edited via this tool, and pit-stop front-wing voice commands are skipped outside Race sessions.",
+                "description": "Directly execute live in-race F1 25 native-channel MFD and pit-stop controls via the attached Swofty Native DLL (offline single-player). Supports native fuel mix switch (Lean/Standard/Rich/Max), Race pit-stop setup (tyre compound Soft/Medium/Hard/Inter/Wet, Race-only front wing up/down/balance, next pit tyre pressures via Swofty queue_setup_step, box this lap), strategy prompt confirm/keep, arbitrary active F1 25 voice commands, and an optional spoken team-radio confirmation. Note: Brake bias, differentials, ERS deploy mode, and Garage Car Setup sliders are NOT auto-executed via this tool — tell the driver verbally to dial wheel/MFD items or stage setup recommendations via reply_to_radio.car_setup_patch.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -200,28 +200,10 @@ pub fn tools_list_payload() -> Value {
                             "type": "object",
                             "description": "Next pit-stop tyre pressures in PSI ({rl, rr, fl, fr}, 18-32), queued via Swofty Core queue_setup_step to apply automatically when the pit crew fits the tyres."
                         },
-                        "brake_bias_pct": {
-                            "type": "integer",
-                            "minimum": 50,
-                            "maximum": 70,
-                            "description": "Instant live MFD brake bias percentage (50-70)."
-                        },
-                        "diff_on_throttle_pct": {
-                            "type": "integer",
-                            "minimum": 10,
-                            "maximum": 100,
-                            "description": "Instant live MFD on-throttle differential percentage (10-100)."
-                        },
-                        "diff_off_throttle_pct": {
-                            "type": "integer",
-                            "minimum": 10,
-                            "maximum": 100,
-                            "description": "Instant live MFD off-throttle differential percentage (10-100)."
-                        },
                         "target_fuel_mix": {
                             "type": "string",
                             "enum": ["Lean", "Standard", "Rich", "Max"],
-                            "description": "Instant live MFD fuel mix switch (subject to session availability)."
+                            "description": "Instant live MFD fuel mix switch via F1 25's native mode switch (subject to session availability)."
                         },
                         "strategy_prompt_response": {
                             "type": "string",
@@ -266,7 +248,7 @@ pub fn tools_list_payload() -> Value {
             },
             {
                 "name": "reply_to_radio",
-                "description": "Send a concise race-engineer reply directly back to F1 25's in-game team radio (synthesizes TTS WAV audio automatically if enabled) and execute any included live MFD/Race pit-stop actions (brake bias, differential, fuel mix, tyre compound, box this lap, Race-only front wing adjust, next pit tyre pressures) or stock voice commands. IMPORTANT: Garage-only car_setup_patch fields (wings, suspension, ARB, ride height, camber, toe, brake pressure, engine braking, garage tyre pressures, ballast, fuel load) are staged as MANUAL diffs in Swofty Launcher and are NOT auto-written into F1 25's Garage Car Setup screen — clearly tell the driver to apply garage setup changes manually in the garage.",
+                "description": "Send a concise race-engineer reply directly back to F1 25's in-game team radio (synthesizes TTS WAV audio automatically if enabled) and execute any included native-channel MFD/Race pit-stop actions (fuel mix, tyre compound, box this lap, Race-only front wing adjust, next pit tyre pressures, strategy confirm/keep) or stock voice commands. IMPORTANT: Brake bias, on-throttle diff, and ERS deploy mode are driver-wheel/MFD manual (NOT auto-written), and garage-only car_setup_patch fields (off-throttle diff, wings, suspension, ARB, ride height, camber, toe, brake pressure, engine braking, garage tyre pressures, ballast, fuel load) are staged as MANUAL diffs in Swofty Launcher — never claim wheel or garage sliders were auto-applied.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -276,7 +258,7 @@ pub fn tools_list_payload() -> Value {
                         },
                         "radio_reply": {
                             "type": "string",
-                            "description": "Spoken team radio message following the active engineer style (no newlines; full text goes to TTS while the in-game subtitle auto-truncates to 240 UTF-8 bytes). Accurately distinguish auto-executed on-track MFD/Race pit changes from manual-only garage setup advice."
+                            "description": "Spoken team radio message following the active engineer style (no newlines; full text goes to TTS while the in-game subtitle auto-truncates to 240 UTF-8 bytes). Accurately distinguish auto-executed native MFD/Race pit actions from driver-wheel and manual garage setup advice."
                         },
                         "detailed_notes": {
                             "type": "string",
@@ -284,11 +266,11 @@ pub fn tools_list_payload() -> Value {
                         },
                         "car_setup_patch": {
                             "type": "object",
-                            "description": "Optional partial CarSetupData changes — ALWAYS include exact numeric values whenever recommending any car setup adjustment so Swofty's Live -> Active Car Setup card immediately displays side-by-side Current -> Suggested comparisons (and AI Commands stages them). Garage-only sliders (wings, ARB, suspension, ride height, camber, toe, brake pressure, engine braking, tyre pressures, ballast, fuel) are MANUAL ONLY in F1 25's Garage Car Setup screen; only brake_bias_pct / on_throttle_diff_pct / off_throttle_diff_pct execute live on track."
+                            "description": "Optional partial CarSetupData changes — ALWAYS include exact numeric values whenever recommending any car setup adjustment (including brake_bias_pct and on_throttle_diff_pct) so Swofty's Live -> Active Car Setup card immediately displays side-by-side Current -> Suggested comparisons (and AI Commands stages them). None of these fields are auto-written in-game: driver dials brake_bias_pct / on_throttle_diff_pct on the wheel/MFD and applies garage sliders in the Car Setup screen."
                         },
                         "pit_strategy_patch": {
                             "type": "object",
-                            "description": "Optional live on-track MFD & Race pit strategy patch (auto-executed in-game): brake_bias_pct, diff_on_throttle_pct, diff_off_throttle_pct, target_fuel_mix, next_tyre_pressure_psi, next_front_wing_value (Race only), next_front_wing_action (up|down|balance, Race only), target_tyre_compound (Soft|Medium|Hard|Inter|Wet), box_this_lap, strategy_prompt_response."
+                            "description": "Optional native-channel live MFD & Race pit strategy patch (auto-executed in-game): target_fuel_mix, next_tyre_pressure_psi, next_front_wing_value (Race only), next_front_wing_action (up|down|balance, Race only), target_tyre_compound (Soft|Medium|Hard|Inter|Wet), box_this_lap, strategy_prompt_response. Driver-wheel advisory only: target_ers_deploy_mode."
                         },
                         "run_game_command": {
                             "type": "string",
@@ -484,14 +466,27 @@ fn handle_tool_call(params: &Value, state: &Arc<Mutex<AppState>>) -> Result<Valu
                         .enqueue_live_actions(player_idx, live_actions);
                 }
             }
-            let manual_garage_setup_fields: Vec<&'static str> = record
+            let mut manual_garage_setup_fields: Vec<&'static str> = record
                 .car_setup_patch
                 .as_ref()
                 .map(CarSetupPatch::garage_only_field_names)
                 .unwrap_or_default();
+            if record
+                .pit_strategy_patch
+                .as_ref()
+                .is_some_and(|p| p.diff_off_throttle_pct.is_some())
+                && !manual_garage_setup_fields.contains(&"off_throttle_diff_pct")
+            {
+                manual_garage_setup_fields.push("off_throttle_diff_pct");
+            }
+            let wheel_advisory_fields = collect_wheel_advisory_fields(
+                record.car_setup_patch.as_ref(),
+                record.pit_strategy_patch.as_ref(),
+            );
             let execution_note = build_setup_execution_note(
                 queued_live_actions.is_some(),
                 &manual_garage_setup_fields,
+                &wheel_advisory_fields,
                 &skipped_live_actions,
             );
             let engine_connected =
@@ -502,6 +497,7 @@ fn handle_tool_call(params: &Value, state: &Arc<Mutex<AppState>>) -> Result<Valu
                 "queued_for_in_game_execution": queued_live_actions.is_some(),
                 "live_actions": queued_live_actions,
                 "manual_garage_setup_fields": manual_garage_setup_fields,
+                "driver_wheel_advisory_fields": wheel_advisory_fields,
                 "skipped_live_actions": skipped_live_actions,
                 "execution_note": execution_note,
                 "command": record
@@ -730,10 +726,21 @@ fn handle_tool_call(params: &Value, state: &Arc<Mutex<AppState>>) -> Result<Valu
                 .transpose()
                 .map_err(|e| (-32602, format!("Invalid pit_strategy_patch: {e}")))?;
 
-            let manual_garage_setup_fields: Vec<&'static str> = car_setup_patch
+            let mut manual_garage_setup_fields: Vec<&'static str> = car_setup_patch
                 .as_ref()
                 .map(CarSetupPatch::garage_only_field_names)
                 .unwrap_or_default();
+            if pit_strategy_patch
+                .as_ref()
+                .is_some_and(|p| p.diff_off_throttle_pct.is_some())
+                && !manual_garage_setup_fields.contains(&"off_throttle_diff_pct")
+            {
+                manual_garage_setup_fields.push("off_throttle_diff_pct");
+            }
+            let wheel_advisory_fields = collect_wheel_advisory_fields(
+                car_setup_patch.as_ref(),
+                pit_strategy_patch.as_ref(),
+            );
 
             let (outbound, linked_cmd_id) = submit_external_radio_reply(
                 state,
@@ -750,6 +757,7 @@ fn handle_tool_call(params: &Value, state: &Arc<Mutex<AppState>>) -> Result<Valu
             let execution_note = build_setup_execution_note(
                 !outbound.live_actions.is_empty(),
                 &manual_garage_setup_fields,
+                &wheel_advisory_fields,
                 &[],
             );
             let text = serde_json::to_string_pretty(&json!({
@@ -757,6 +765,7 @@ fn handle_tool_call(params: &Value, state: &Arc<Mutex<AppState>>) -> Result<Valu
                 "outbound": outbound,
                 "linked_command_id": linked_cmd_id,
                 "manual_garage_setup_fields": manual_garage_setup_fields,
+                "driver_wheel_advisory_fields": wheel_advisory_fields,
                 "execution_note": execution_note
             }))
             .map_err(|e| (-32603, e.to_string()))?;
@@ -815,17 +824,45 @@ fn handle_tool_call(params: &Value, state: &Arc<Mutex<AppState>>) -> Result<Valu
     }
 }
 
+fn collect_wheel_advisory_fields(
+    car_setup_patch: Option<&CarSetupPatch>,
+    pit_strategy_patch: Option<&PitStrategyPatch>,
+) -> Vec<&'static str> {
+    let mut out = car_setup_patch
+        .map(CarSetupPatch::wheel_advisory_field_names)
+        .unwrap_or_default();
+    if let Some(p) = pit_strategy_patch {
+        if p.brake_bias_pct.is_some() && !out.contains(&"brake_bias_pct") {
+            out.push("brake_bias_pct");
+        }
+        if p.diff_on_throttle_pct.is_some() && !out.contains(&"on_throttle_diff_pct") {
+            out.push("on_throttle_diff_pct");
+        }
+        if p.target_ers_deploy_mode.is_some() && !out.contains(&"target_ers_deploy_mode") {
+            out.push("target_ers_deploy_mode");
+        }
+    }
+    out
+}
+
 fn build_setup_execution_note(
     has_live_actions: bool,
     manual_garage_fields: &[&str],
+    wheel_advisory_fields: &[&str],
     skipped_live_actions: &[String],
 ) -> String {
     let mut parts = Vec::new();
     if has_live_actions {
         parts.push(
-            "Live on-track MFD / Race pit-stop actions were queued for automatic in-game execution via ai_engineer_radio.dll."
+            "Native-channel live MFD / Race pit-stop actions were queued for automatic in-game execution via ai_engineer_radio.dll."
                 .to_string(),
         );
+    }
+    if !wheel_advisory_fields.is_empty() {
+        parts.push(format!(
+            "Driver wheel / MFD fields [{}] are advisory only (NOT auto-written so F1 25's MFD HUD stays in sync); tell the driver verbally to dial them on the wheel/MFD.",
+            wheel_advisory_fields.join(", ")
+        ));
     }
     if !manual_garage_fields.is_empty() {
         parts.push(format!(

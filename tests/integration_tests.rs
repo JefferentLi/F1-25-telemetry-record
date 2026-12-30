@@ -1212,7 +1212,7 @@ fn end_to_end_swofty_rpc_live_udp_custom_dir_and_mcp_http_plus_stdio() {
     assert_eq!(out_val["run_game_command"], "Box");
     assert!(out_val["text"].as_str().unwrap().contains("加2格前翼"));
 
-    // 5c. Test MCP `execute_mfd_command` (Full Wets + Front Wing Up + Box + Brake Bias + Diff + Fuel Mix + Pit PSI)
+    // 5c. Test MCP `execute_mfd_command` (Full Wets + Front Wing Up + Box + Fuel Mix + Pit PSI)
     let (code, mfd_call) = http_request(
         mcp_port,
         "POST",
@@ -1229,11 +1229,9 @@ fn end_to_end_swofty_rpc_live_udp_custom_dir_and_mcp_http_plus_stdio() {
                         "target_tyre_compound": "Wet",
                         "next_front_wing_action": "up",
                         "box_this_lap": true,
-                        "brake_bias_pct": 56,
-                        "diff_on_throttle_pct": 55,
                         "target_fuel_mix": "Lean",
                         "next_tyre_pressure_psi": { "rl": 21.5, "rr": 21.5, "fl": 23.5, "fr": 23.5 },
-                        "radio_reply": "收到，已切换全雨胎、前翼调高、刹车平衡56%、本圈进站。"
+                        "radio_reply": "收到，已切换全雨胎、前翼调高、燃油切省油、本圈进站。"
                     }
                 }
             })
@@ -1251,8 +1249,8 @@ fn end_to_end_swofty_rpc_live_udp_custom_dir_and_mcp_http_plus_stdio() {
     let live_actions = &mfd_out["live_actions"];
     let mfd_cmd_id = live_actions["command_id"].as_str().unwrap().to_string();
     assert!(!mfd_cmd_id.is_empty());
-    assert!((live_actions["brake_bias_ratio"].as_f64().unwrap() - 0.56).abs() < 0.001);
-    assert!((live_actions["diff_on_throttle_ratio"].as_f64().unwrap() - 0.55).abs() < 0.001);
+    assert!(live_actions.get("brake_bias_ratio").is_none());
+    assert!(live_actions.get("diff_on_throttle_ratio").is_none());
     assert_eq!(live_actions["fuel_mix"], "lean");
     let voice_cmds: Vec<&str> = live_actions["voice_commands"]
         .as_array()
@@ -1272,8 +1270,6 @@ fn end_to_end_swofty_rpc_live_udp_custom_dir_and_mcp_http_plus_stdio() {
                 "command_id": mfd_cmd_id,
                 "all_ok": true,
                 "results": [
-                    "mfd.brake_bias=56% -> ok",
-                    "mfd.diff_on_throttle=55% -> ok",
                     "mfd.fuel_mix=lean -> ok",
                     "voice:'tyre:wet' ('set full wets') -> ok",
                     "voice:'wing:up' ('adjust wing up') -> ok",
@@ -5400,7 +5396,7 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
     assert_eq!(diffs_setup_only.len(), 1);
     assert_eq!(diffs_setup_only[0].field, "brake_bias_pct");
 
-    // 2. garage_only_field_names and classify_diff_field
+    // 2. garage_only_field_names, wheel_advisory_field_names, and classify_diff_field
     let garage_fields = req_both
         .car_setup_patch
         .as_ref()
@@ -5411,15 +5407,37 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
     assert!(garage_fields.contains(&"rear_anti_roll_bar"));
     assert!(garage_fields.contains(&"front_ride_height"));
     assert!(garage_fields.contains(&"rear_toe"));
+    assert!(garage_fields.contains(&"off_throttle_diff_pct"));
     assert!(!garage_fields.contains(&"brake_bias_pct"));
+    assert!(!garage_fields.contains(&"on_throttle_diff_pct"));
+
+    let wheel_fields = req_both
+        .car_setup_patch
+        .as_ref()
+        .unwrap()
+        .wheel_advisory_field_names();
+    assert!(wheel_fields.contains(&"brake_bias_pct"));
+    assert!(wheel_fields.contains(&"on_throttle_diff_pct"));
 
     assert_eq!(
         classify_diff_field("mfd.brake_bias_pct", "next_garage_or_pit"),
+        DiffCategory::Advisory
+    );
+    assert_eq!(
+        classify_diff_field("mfd.diff_on_throttle_pct", "next_garage_or_pit"),
+        DiffCategory::Advisory
+    );
+    assert_eq!(
+        classify_diff_field("mfd.diff_off_throttle_pct", "next_garage_or_pit"),
+        DiffCategory::GarageManual
+    );
+    assert_eq!(
+        classify_diff_field("mfd.target_fuel_mix", "next_garage_or_pit"),
         DiffCategory::LiveMfdOrPit
     );
     assert_eq!(
         classify_diff_field("brake_bias_pct", "next_garage_or_pit"),
-        DiffCategory::LiveMfdOrPit
+        DiffCategory::Advisory
     );
     assert_eq!(
         classify_diff_field("brake_bias_pct", "manual"),
@@ -5435,6 +5453,7 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
     );
 
     // 3. LiveGameActions::filter_for_session strips wing:* outside Race sessions
+    //    and excludes brake bias / differentials from raw DLL execution.
     let mut actions_practice = LiveGameActions::from_patches(
         Some("cmd-1"),
         req_both.car_setup_patch.as_ref(),
@@ -5459,7 +5478,6 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
             .any(|c| c == "wing:up")
     );
     assert!(actions_practice.voice_commands.iter().any(|c| c == "Box"));
-    assert!((actions_practice.brake_bias_ratio - 0.56).abs() < 1e-4);
 
     let mut actions_race = LiveGameActions::from_patches(
         Some("cmd-2"),
@@ -5473,7 +5491,8 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
     assert!(skipped_race.is_empty());
     assert!(actions_race.voice_commands.iter().any(|c| c == "wing:up"));
 
-    // 4. MCP propose_setup_change in Practice (session_type_id = 1) filters wing:up and returns execution_note
+    // 4. MCP propose_setup_change in Practice (session_type_id = 1) filters wing:up,
+    //    queues native fuel_mix, and reports wheel advisory + garage manual boundaries.
     let tmp_dir = std::env::temp_dir().join(format!(
         "f1_25_setup_boundary_test_{}",
         std::time::SystemTime::now()
@@ -5515,6 +5534,7 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
                     "brake_bias_pct": 56
                 },
                 "pit_strategy_patch": {
+                    "target_fuel_mix": "Lean",
                     "brake_bias_pct": 56,
                     "next_front_wing_action": "up",
                     "target_ers_deploy_mode": "Hotlap"
@@ -5526,6 +5546,7 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
     let content_text = mcp_resp["result"]["content"][0]["text"].as_str().unwrap();
     let payload: serde_json::Value = serde_json::from_str(content_text).unwrap();
     assert_eq!(payload["queued_for_in_game_execution"], true);
+    assert_eq!(payload["live_actions"]["fuel_mix"], "lean");
     let live_voice = payload["live_actions"]["voice_commands"]
         .as_array()
         .unwrap();
@@ -5546,11 +5567,23 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
             .iter()
             .any(|v| v.as_str() == Some("front_anti_roll_bar"))
     );
+    let wheel_advisory = payload["driver_wheel_advisory_fields"].as_array().unwrap();
+    assert!(
+        wheel_advisory
+            .iter()
+            .any(|v| v.as_str() == Some("brake_bias_pct"))
+    );
     assert!(
         payload["execution_note"]
             .as_str()
             .unwrap()
             .contains("CANNOT be auto-written")
+    );
+    assert!(
+        payload["execution_note"]
+            .as_str()
+            .unwrap()
+            .contains("advisory only")
     );
 
     // 5. AI Commands tab renders grouped diff sections, manual hint, and smart execution log tone
@@ -5565,7 +5598,7 @@ fn setup_diffs_dedup_session_wing_filter_and_grouped_commands_ui() {
             .record_execution_result(
                 &cmd_id,
                 vec![
-                    "mfd.brake_bias=56% -> ok".to_string(),
+                    "mfd.fuel_mix=lean -> ok".to_string(),
                     "voice:'wing:up' -> not active".to_string(),
                 ],
                 false,

@@ -37,20 +37,14 @@ pub struct RadioRequestRecord {
 }
 
 /// Structured live MFD, pit-stop, and voice actions executed in-game by `native/ai_engineer_radio.dll`.
+/// Only includes controls backed by native F1 25 MFD/pit channels (fuel mix, pit tyre pressures,
+/// and stock voice commands). Brake bias and differentials are driver-wheel/garage manual items
+/// because Swofty's raw physics writes do not sync F1 25's MFD HUD.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LiveGameActions {
     /// Linked `CommandBridge` command ID so the DLL can report execution results back.
     #[serde(default)]
     pub command_id: String,
-    /// Instant live MFD brake bias (0.50 .. 0.70; `<= 0.0` means unchanged).
-    #[serde(default)]
-    pub brake_bias_ratio: f32,
-    /// Instant live MFD on-throttle differential (0.10 .. 1.00; `<= 0.0` means unchanged).
-    #[serde(default)]
-    pub diff_on_throttle_ratio: f32,
-    /// Instant live MFD off-throttle differential (0.10 .. 1.00; `<= 0.0` means unchanged).
-    #[serde(default)]
-    pub diff_off_throttle_ratio: f32,
     /// Instant live MFD fuel mix (`""` | `"lean"` | `"standard"` | `"rich"` | `"max"`).
     #[serde(default)]
     pub fuel_mix: String,
@@ -67,10 +61,7 @@ pub struct LiveGameActions {
 
 impl LiveGameActions {
     pub fn is_empty(&self) -> bool {
-        self.brake_bias_ratio <= 0.0
-            && self.diff_on_throttle_ratio <= 0.0
-            && self.diff_off_throttle_ratio <= 0.0
-            && self.fuel_mix.is_empty()
+        self.fuel_mix.is_empty()
             && self.pit_tyre_pressure_psi.iter().all(|&p| p <= 0.0)
             && self.voice_commands.is_empty()
     }
@@ -78,11 +69,11 @@ impl LiveGameActions {
     /// Translate structured setup/pit patches and explicit game voice commands into an executable DLL batch.
     pub fn from_patches(
         command_id: Option<&str>,
-        car_setup_patch: Option<&CarSetupPatch>,
+        _car_setup_patch: Option<&CarSetupPatch>,
         pit_strategy_patch: Option<&PitStrategyPatch>,
         current_setup: Option<&CarSetupSnapshot>,
         extra_voice_commands: &[String],
-        allow_live_setup_mfd: bool,
+        _allow_live_setup_mfd: bool,
     ) -> Self {
         let mut out = Self {
             command_id: command_id.unwrap_or_default().to_string(),
@@ -103,30 +94,9 @@ impl LiveGameActions {
             }
         };
 
-        // 1. Live MFD sliders from CarSetupPatch (when apply_mode permits live MFD execution)
-        if allow_live_setup_mfd && let Some(s) = car_setup_patch {
-            if let Some(bb) = s.brake_bias_pct {
-                out.brake_bias_ratio = (bb as f32 / 100.0).clamp(0.50, 0.70);
-            }
-            if let Some(diff_on) = s.on_throttle_diff_pct {
-                out.diff_on_throttle_ratio = (diff_on as f32 / 100.0).clamp(0.10, 1.00);
-            }
-            if let Some(diff_off) = s.off_throttle_diff_pct {
-                out.diff_off_throttle_ratio = (diff_off as f32 / 100.0).clamp(0.10, 1.00);
-            }
-        }
-
-        // 2. Pit strategy & live MFD overrides (higher priority than car_setup_patch)
+        // Native-channel pit strategy & live MFD overrides (brake bias & differentials are
+        // intentionally excluded — they are driver-wheel / garage manual recommendations).
         if let Some(p) = pit_strategy_patch {
-            if let Some(bb) = p.brake_bias_pct {
-                out.brake_bias_ratio = (bb as f32 / 100.0).clamp(0.50, 0.70);
-            }
-            if let Some(diff_on) = p.diff_on_throttle_pct {
-                out.diff_on_throttle_ratio = (diff_on as f32 / 100.0).clamp(0.10, 1.00);
-            }
-            if let Some(diff_off) = p.diff_off_throttle_pct {
-                out.diff_off_throttle_ratio = (diff_off as f32 / 100.0).clamp(0.10, 1.00);
-            }
             if let Some(mix) = &p.target_fuel_mix {
                 let norm = mix.trim().to_ascii_lowercase();
                 if matches!(norm.as_str(), "lean" | "standard" | "rich" | "max") {
