@@ -238,6 +238,110 @@ std::string sanitize_radio_text(std::string_view raw)
     return clean;
 }
 
+// Convert Traditional Chinese characters (often emitted by Whisper for Mandarin)
+// to Simplified Chinese so F1 25's Simplified subtitle font renders cleanly.
+std::string to_simplified_chinese(std::string_view utf8)
+{
+    if (utf8.empty())
+        return {};
+    const int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                         static_cast<int>(utf8.size()), nullptr, 0);
+    if (wlen <= 0)
+        return std::string(utf8);
+    std::wstring wide(static_cast<size_t>(wlen), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                            static_cast<int>(utf8.size()), wide.data(), wlen) <= 0)
+        return std::string(utf8);
+
+    const int mlen = LCMapStringEx(L"zh-CN", LCMAP_SIMPLIFIED_CHINESE, wide.data(), wlen,
+                                   nullptr, 0, nullptr, nullptr, 0);
+    if (mlen <= 0)
+        return std::string(utf8);
+    std::wstring mapped(static_cast<size_t>(mlen), L'\0');
+    if (LCMapStringEx(L"zh-CN", LCMAP_SIMPLIFIED_CHINESE, wide.data(), wlen,
+                      mapped.data(), mlen, nullptr, nullptr, 0) <= 0)
+        return std::string(utf8);
+
+    for (wchar_t &ch : mapped) {
+        switch (ch) {
+        case 0x5F8C: ch = 0x540E; break; // 後 -> 后
+        case 0x9EBC:
+        case 0x9EBD: ch = 0x4E48; break; // 麼/麽 -> 么
+        case 0x88E1:
+        case 0x88CF: ch = 0x91CC; break; // 裡/裏 -> 里
+        case 0x81FA:
+        case 0x6AAF:
+        case 0x98B1: ch = 0x53F0; break; // 臺/檯/颱 -> 台
+        case 0x4E7E: ch = 0x5E72; break; // 乾 -> 干
+        case 0x88FD: ch = 0x5236; break; // 製 -> 制
+        case 0x6E96: ch = 0x51C6; break; // 準 -> 准
+        case 0x885D: ch = 0x51B2; break; // 衝 -> 冲
+        case 0x9B06: ch = 0x677E; break; // 鬆 -> 松
+        case 0x9EB5: ch = 0x9762; break; // 麵 -> 面
+        case 0x767C: ch = 0x53D1; break; // 發 -> 发
+        case 0x8907: ch = 0x590D; break; // 複 -> 复
+        case 0x5283: ch = 0x5212; break; // 劃 -> 划
+        case 0x96BB: ch = 0x53EA; break; // 隻 -> 只
+        case 0x4F48: ch = 0x5E03; break; // 佈 -> 布
+        case 0x4F54: ch = 0x5360; break; // 佔 -> 占
+        case 0x65BC: ch = 0x4E8E; break; // 於 -> 于
+        case 0x4FC2: ch = 0x7CFB; break; // 係 -> 系
+        case 0x4E26: ch = 0x5E76; break; // 並 -> 并
+        case 0x8FF4: ch = 0x56DE; break; // 迴 -> 回
+        case 0x96F2: ch = 0x4E91; break; // 雲 -> 云
+        case 0x76E1: ch = 0x5C3D; break; // 盡 -> 尽
+        case 0x7BC4: ch = 0x8303; break; // 範 -> 范
+        case 0x9918: ch = 0x4F59; break; // 餘 -> 余
+        case 0x9B25: ch = 0x6597; break; // 鬥 -> 斗
+        case 0x66C6:
+        case 0x6B77: ch = 0x5386; break; // 曆/歷 -> 历
+        case 0x79A6: ch = 0x5FA1; break; // 禦 -> 御
+        case 0x6607: ch = 0x5347; break; // 昇 -> 升
+        case 0x904A: ch = 0x6E38; break; // 遊 -> 游
+        case 0x8A3B: ch = 0x6CE8; break; // 註 -> 注
+        case 0x8B49: ch = 0x8BC1; break; // 證 -> 证
+        case 0x63A1: ch = 0x91C7; break; // 採 -> 采
+        case 0x7DFB: ch = 0x81F4; break; // 緻 -> 致
+        case 0x9858: ch = 0x613F; break; // 願 -> 愿
+        case 0x9069: ch = 0x9002; break; // 適 -> 适
+        case 0x5925: ch = 0x4F19; break; // 夥 -> 伙
+        case 0x98B3: ch = 0x522E; break; // 颳 -> 刮
+        case 0x5F46: ch = 0x522B; break; // 彆 -> 别
+        case 0x9336: ch = 0x8868; break; // 錶 -> 表
+        case 0x5F59: ch = 0x6C47; break; // 彙 -> 汇
+        case 0x5FB5: ch = 0x5F81; break; // 徵 -> 征
+        case 0x7E96: ch = 0x7EA4; break; // 纖 -> 纤
+        case 0x9B31: ch = 0x90C1; break; // 鬱 -> 郁
+        case 0x919C: ch = 0x4E11; break; // 醜 -> 丑
+        case 0x7A40: ch = 0x8C37; break; // 穀 -> 谷
+        case 0x6368: ch = 0x820D; break; // 捨 -> 舍
+        case 0x6372: ch = 0x5377; break; // 捲 -> 卷
+        case 0x95C6: ch = 0x677F; break; // 闆 -> 板
+        case 0x860B: ch = 0x82F9; break; // 蘋 -> 苹
+        case 0x9E79: ch = 0x54B8; break; // 鹹 -> 咸
+        case 0x5687: ch = 0x5413; break; // 嚇 -> 吓
+        case 0x9AD2:
+        case 0x81DF: ch = 0x810F; break; // 髒/臟 -> 脏
+        case 0x934A: ch = 0x94FE; break; // 鍊 -> 链
+        case 0x8A17: ch = 0x6258; break; // 託 -> 托
+        case 0x8B9A: ch = 0x8D5E; break; // 讚 -> 赞
+        case 0x5690: ch = 0x5C1D; break; // 嚐 -> 尝
+        case 0x9031: ch = 0x5468; break; // 週 -> 周
+        default: break;
+        }
+    }
+
+    const int u8len = WideCharToMultiByte(CP_UTF8, 0, mapped.data(), static_cast<int>(mapped.size()),
+                                          nullptr, 0, nullptr, nullptr);
+    if (u8len <= 0)
+        return std::string(utf8);
+    std::string out(static_cast<size_t>(u8len), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, mapped.data(), static_cast<int>(mapped.size()),
+                            out.data(), u8len, nullptr, nullptr) <= 0)
+        return std::string(utf8);
+    return out;
+}
+
 struct HttpResponse {
     DWORD status = 0;
     std::string body;
@@ -1019,7 +1123,7 @@ void poll_outbound_radio()
         return;
 
     std::string id_str(val["id"].as_string(""));
-    std::string text = sanitize_radio_text(val["text"].as_string(""));
+    std::string text = sanitize_radio_text(to_simplified_chinese(val["text"].as_string("")));
     int vehicle_idx = static_cast<int>(val["vehicle"].as_int(0));
     bool has_audio = val["has_audio"].as_bool(false);
     float audio_gain = std::clamp(static_cast<float>(val["audio_gain"].as_double(1.0)), 0.2f, rd::GAIN_MAX);

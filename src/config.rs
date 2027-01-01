@@ -747,6 +747,9 @@ impl AddonConfig {
                 base.push_str(&format!("\n额外风格/人设要求：\n{custom}"));
             }
         }
+        if !is_en {
+            base.push_str(" 请务必使用简体中文，禁止使用繁体字。");
+        }
         base
     }
 
@@ -760,7 +763,7 @@ impl AddonConfig {
             )
         } else {
             format!(
-                "请继续保持本会话开头设定的中文 F1 赛道工程师角色卡（{persona_display_name}，风格={}，禁止换行，控制在 25 秒口播内）回复电台。",
+                "请继续保持本会话开头设定的中文 F1 赛道工程师角色卡（{persona_display_name}，风格={}，禁止换行，控制在 25 秒口播内）回复电台，并务必使用简体中文（禁止繁体字）。",
                 self.engineer_style.as_str()
             )
         }

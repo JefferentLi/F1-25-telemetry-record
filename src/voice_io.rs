@@ -480,7 +480,12 @@ pub fn transcribe_saved_wav_detailed(
         SttProvider::NativeMultimodalAudio => unreachable!(),
     }
     .map_err(|err| format!("{err} [mic: {capture_summary}]"))?;
-    let heard_text = sanitize_stt_transcript(&raw);
+    let cleaned = sanitize_stt_transcript(&raw);
+    let heard_text = if config.engineer_language.eq_ignore_ascii_case("en") {
+        cleaned
+    } else {
+        to_simplified_chinese(&cleaned)
+    };
     Ok(MicTranscribeResult {
         heard_text,
         capture_summary,
@@ -1301,5 +1306,160 @@ mod win_audio {
         reply_rx
             .recv_timeout(Duration::from_secs(3))
             .map_err(|_| "Timed out stopping Windows microphone capture.".to_string())?
+    }
+}
+
+/// Convert Traditional Chinese characters to Simplified Chinese on Windows via
+/// Win32 `LCMapStringEx(LCMAP_SIMPLIFIED_CHINESE)` plus explicit normalization
+/// for ambiguous/merged forms skipped by Windows (e.g. 後->后, 麼->么, 裡->里).
+#[cfg(windows)]
+pub(crate) fn to_simplified_chinese(text: &str) -> String {
+    if text.is_empty() || text.is_ascii() {
+        return text.to_string();
+    }
+    const LCMAP_SIMPLIFIED_CHINESE: u32 = 0x0200_0000;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LCMapStringEx(
+            lpLocaleName: *const u16,
+            dwMapFlags: u32,
+            lpSrcStr: *const u16,
+            cchSrc: i32,
+            lpDestStr: *mut u16,
+            cchDest: i32,
+            lpVersionInformation: *mut std::ffi::c_void,
+            lpReserved: *mut std::ffi::c_void,
+            sortHandle: usize,
+        ) -> i32;
+    }
+
+    let locale: Vec<u16> = "zh-CN".encode_utf16().chain(std::iter::once(0)).collect();
+    let src: Vec<u16> = text.encode_utf16().collect();
+    let Ok(src_len) = i32::try_from(src.len()) else {
+        return text.to_string();
+    };
+    let out_len = unsafe {
+        LCMapStringEx(
+            locale.as_ptr(),
+            LCMAP_SIMPLIFIED_CHINESE,
+            src.as_ptr(),
+            src_len,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if out_len <= 0 {
+        return text.to_string();
+    }
+    let mut dst = vec![0u16; out_len as usize];
+    let written = unsafe {
+        LCMapStringEx(
+            locale.as_ptr(),
+            LCMAP_SIMPLIFIED_CHINESE,
+            src.as_ptr(),
+            src_len,
+            dst.as_mut_ptr(),
+            out_len,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if written <= 0 {
+        return text.to_string();
+    }
+    dst.truncate(written as usize);
+    for ch in &mut dst {
+        *ch = match *ch {
+            0x5F8C => 0x540E, // 後 -> 后
+            0x9EBC | 0x9EBD => 0x4E48, // 麼/麽 -> 么
+            0x88E1 | 0x88CF => 0x91CC, // 裡/裏 -> 里
+            0x81FA | 0x6AAF | 0x98B1 => 0x53F0, // 臺/檯/颱 -> 台
+            0x4E7E => 0x5E72, // 乾 -> 干
+            0x88FD => 0x5236, // 製 -> 制
+            0x6E96 => 0x51C6, // 準 -> 准
+            0x885D => 0x51B2, // 衝 -> 冲
+            0x9B06 => 0x677E, // 鬆 -> 松
+            0x9EB5 => 0x9762, // 麵 -> 面
+            0x767C => 0x53D1, // 發 -> 发
+            0x8907 => 0x590D, // 複 -> 复
+            0x5283 => 0x5212, // 劃 -> 划
+            0x96BB => 0x53EA, // 隻 -> 只
+            0x4F48 => 0x5E03, // 佈 -> 布
+            0x4F54 => 0x5360, // 佔 -> 占
+            0x65BC => 0x4E8E, // 於 -> 于
+            0x4FC2 => 0x7CFB, // 係 -> 系
+            0x4E26 => 0x5E76, // 並 -> 并
+            0x8FF4 => 0x56DE, // 迴 -> 回
+            0x96F2 => 0x4E91, // 雲 -> 云
+            0x76E1 => 0x5C3D, // 盡 -> 尽
+            0x7BC4 => 0x8303, // 範 -> 范
+            0x9918 => 0x4F59, // 餘 -> 余
+            0x9B25 => 0x6597, // 鬥 -> 斗
+            0x66C6 | 0x6B77 => 0x5386, // 曆/歷 -> 历
+            0x79A6 => 0x5FA1, // 禦 -> 御
+            0x6607 => 0x5347, // 昇 -> 升
+            0x904A => 0x6E38, // 遊 -> 游
+            0x8A3B => 0x6CE8, // 註 -> 注
+            0x8B49 => 0x8BC1, // 證 -> 证
+            0x63A1 => 0x91C7, // 採 -> 采
+            0x7DFB => 0x81F4, // 緻 -> 致
+            0x9858 => 0x613F, // 願 -> 愿
+            0x9069 => 0x9002, // 適 -> 适
+            0x5925 => 0x4F19, // 夥 -> 伙
+            0x98B3 => 0x522E, // 颳 -> 刮
+            0x5F46 => 0x522B, // 彆 -> 别
+            0x9336 => 0x8868, // 錶 -> 表
+            0x5F59 => 0x6C47, // 彙 -> 汇
+            0x5FB5 => 0x5F81, // 徵 -> 征
+            0x7E96 => 0x7EA4, // 纖 -> 纤
+            0x9B31 => 0x90C1, // 鬱 -> 郁
+            0x919C => 0x4E11, // 醜 -> 丑
+            0x7A40 => 0x8C37, // 穀 -> 谷
+            0x6368 => 0x820D, // 捨 -> 舍
+            0x6372 => 0x5377, // 捲 -> 卷
+            0x95C6 => 0x677F, // 闆 -> 板
+            0x860B => 0x82F9, // 蘋 -> 苹
+            0x9E79 => 0x54B8, // 鹹 -> 咸
+            0x5687 => 0x5413, // 嚇 -> 吓
+            0x9AD2 | 0x81DF => 0x810F, // 髒/臟 -> 脏
+            0x934A => 0x94FE, // 鍊 -> 链
+            0x8A17 => 0x6258, // 託 -> 托
+            0x8B9A => 0x8D5E, // 讚 -> 赞
+            0x5690 => 0x5C1D, // 嚐 -> 尝
+            0x9031 => 0x5468, // 週 -> 周
+            other => other,
+        };
+    }
+    String::from_utf16(&dst).unwrap_or_else(|_| text.to_string())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn to_simplified_chinese(text: &str) -> String {
+    text.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn converts_traditional_whisper_transcripts_to_simplified() {
+        assert_eq!(to_simplified_chinese("還有多少圈雨才會停"), "还有多少圈雨才会停");
+        assert_eq!(to_simplified_chinese("接下來的天氣怎麼樣"), "接下来的天气怎么样");
+        assert_eq!(to_simplified_chinese("我現在的賽車調校要動嗎?"), "我现在的赛车调校要动吗?");
+        assert_eq!(
+            to_simplified_chinese("雨勢約15分鐘後轉小，45分鐘後停；目前第17圈，剩5圈，先保持中性胎節奏。"),
+            "雨势约15分钟后转小，45分钟后停；目前第17圈，剩5圈，先保持中性胎节奏。"
+        );
+        assert_eq!(
+            to_simplified_chinese("後面剩餘油量準備發車，進站製動別太鬆，賽道裡底闆沒磕"),
+            "后面剩余油量准备发车，进站制动别太松，赛道里底板没磕"
+        );
     }
 }

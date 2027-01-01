@@ -17,7 +17,7 @@ use crate::radio_hub::{
 };
 use crate::state::AppState;
 use crate::tracker::AutoStrategyTrigger;
-use crate::voice_io::synthesize_radio_wav;
+use crate::voice_io::{synthesize_radio_wav, to_simplified_chinese};
 
 pub fn collect_recent_hot_turns(guard: &AppState) -> Vec<HotRadioTurn> {
     guard
@@ -569,7 +569,13 @@ pub fn submit_radio_question(
                     None,
                     Some(&memory_ctx),
                 ) {
-                    Ok(reply) => {
+                    Ok(mut reply) => {
+                        if !cfg.engineer_language.eq_ignore_ascii_case("en") {
+                            reply.radio_reply = to_simplified_chinese(&reply.radio_reply);
+                            if !reply.detailed_notes.is_empty() {
+                                reply.detailed_notes = to_simplified_chinese(&reply.detailed_notes);
+                            }
+                        }
                         let audio_wav = synthesize_radio_wav(&cfg, &cache_dir, &reply.radio_reply)
                             .ok()
                             .flatten();
@@ -829,7 +835,16 @@ pub fn submit_radio_audio_question(
                 Some(&wav_bytes),
                 Some(&memory_ctx),
             ) {
-                Ok(reply) => {
+                Ok(mut reply) => {
+                    if !cfg.engineer_language.eq_ignore_ascii_case("en") {
+                        reply.radio_reply = to_simplified_chinese(&reply.radio_reply);
+                        if !reply.detailed_notes.is_empty() {
+                            reply.detailed_notes = to_simplified_chinese(&reply.detailed_notes);
+                        }
+                        if !reply.heard_transcript.is_empty() {
+                            reply.heard_transcript = to_simplified_chinese(&reply.heard_transcript);
+                        }
+                    }
                     let audio_wav = synthesize_radio_wav(&cfg, &cache_dir, &reply.radio_reply)
                         .ok()
                         .flatten();
@@ -996,6 +1011,15 @@ pub fn submit_external_radio_reply(
             guard.config.clone(),
             guard.cache_dir.clone(),
             guard.tracker.player_car_index,
+        )
+    };
+
+    let (radio_reply, detailed_notes) = if cfg.engineer_language.eq_ignore_ascii_case("en") {
+        (radio_reply, detailed_notes)
+    } else {
+        (
+            to_simplified_chinese(&radio_reply),
+            detailed_notes.map(|s| to_simplified_chinese(&s)),
         )
     };
 
