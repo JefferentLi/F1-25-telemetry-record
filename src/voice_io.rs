@@ -127,10 +127,13 @@ pub fn list_local_tts_voices() -> Result<Vec<LocalTtsVoice>, String> {
 const MAX_VOICE_HEARD_BYTES: usize = 236;
 
 /// Result of stopping a mic capture window and running STT.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MicTranscribeResult {
     pub heard_text: String,
     pub capture_summary: String,
+    pub speech_detected: bool,
+    pub speech_peak_rms: f64,
+    pub noise_floor_rms: f64,
 }
 
 /// Raw captured 16 kHz / 16-bit mono WAV clip plus local energy metrics for native multimodal audio mode.
@@ -441,6 +444,9 @@ pub fn transcribe_saved_wav_detailed(
                 String::new()
             },
             capture_summary: clip.capture_summary,
+            speech_detected: clip.is_speech_like,
+            speech_peak_rms: f64::from(clip.peak_abs),
+            noise_floor_rms: f64::from(clip.rms),
         });
     }
 
@@ -448,6 +454,9 @@ pub fn transcribe_saved_wav_detailed(
         return Ok(MicTranscribeResult {
             heard_text: String::new(),
             capture_summary: format!("no capture wav · {}", config.stt_provider.as_str()),
+            speech_detected: false,
+            speech_peak_rms: 0.0,
+            noise_floor_rms: 0.0,
         });
     }
     let wav_bytes = std::fs::read(wav_path)
@@ -458,10 +467,24 @@ pub fn transcribe_saved_wav_detailed(
         &[]
     };
     let (peak_abs, _) = compute_pcm16_energy(pcm);
+    let samples: Vec<i16> = pcm
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let activity = analyze_speech(&samples, 16_000);
+    eprintln!(
+        "voice listen audio: speech_detected={} peak_frame_rms={:.0} noise_floor_rms={:.0} active_frames={} threshold={:.0}",
+        activity.detected,
+        activity.peak_frame_rms,
+        activity.noise_floor_rms,
+        activity.active_frames,
+        activity.threshold
+    );
+
     let duration_ms = ((pcm.len() as u64) * 1000) / 32_000;
     let secs = duration_ms as f64 / 1000.0;
     let peak_pct = ((u32::from(peak_abs) * 100) / 32767).min(100);
-    let capture_summary = if peak_abs == 0 {
+    let base_summary = if peak_abs == 0 {
         format!(
             "{secs:.1}s · silent (peak 0% — check Windows mic privacy/default input) · {}",
             config.stt_provider.as_str()
@@ -473,22 +496,33 @@ pub fn transcribe_saved_wav_detailed(
         )
     };
 
-    let raw = match config.stt_provider {
-        SttProvider::OpenaiCompatible => transcribe_openai_compatible(config, wav_path),
-        SttProvider::WhisperCli => transcribe_whisper_cli(config, wav_path),
-        SttProvider::WindowsNative => transcribe_windows_native(config, wav_path),
-        SttProvider::NativeMultimodalAudio => unreachable!(),
-    }
-    .map_err(|err| format!("{err} [mic: {capture_summary}]"))?;
-    let cleaned = sanitize_stt_transcript(&raw);
-    let heard_text = if config.engineer_language.eq_ignore_ascii_case("en") {
-        cleaned
+    let (heard_text, capture_summary) = if !activity.detected {
+        (
+            String::new(),
+            format!("{base_summary} · quiet (VAD skipped STT)"),
+        )
     } else {
-        to_simplified_chinese(&cleaned)
+        let raw = match config.stt_provider {
+            SttProvider::OpenaiCompatible => transcribe_openai_compatible(config, wav_path),
+            SttProvider::WhisperCli => transcribe_whisper_cli(config, wav_path),
+            SttProvider::WindowsNative => transcribe_windows_native(config, wav_path),
+            SttProvider::NativeMultimodalAudio => unreachable!(),
+        }
+        .map_err(|err| format!("{err} [mic: {base_summary}]"))?;
+        let cleaned = sanitize_stt_transcript(&raw);
+        let normalized = if config.engineer_language.eq_ignore_ascii_case("en") {
+            cleaned
+        } else {
+            to_simplified_chinese(&cleaned)
+        };
+        (normalized, base_summary)
     };
     Ok(MicTranscribeResult {
         heard_text,
         capture_summary,
+        speech_detected: activity.detected,
+        speech_peak_rms: activity.peak_frame_rms,
+        noise_floor_rms: activity.noise_floor_rms,
     })
 }
 
@@ -511,6 +545,9 @@ pub fn stop_mic_and_transcribe_detailed(
                 String::new()
             },
             capture_summary: clip.capture_summary,
+            speech_detected: clip.is_speech_like,
+            speech_peak_rms: f64::from(clip.peak_abs),
+            noise_floor_rms: f64::from(clip.rms),
         });
     }
 
@@ -1309,6 +1346,57 @@ mod win_audio {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SpeechActivity {
+    detected: bool,
+    peak_frame_rms: f64,
+    noise_floor_rms: f64,
+    active_frames: usize,
+    threshold: f64,
+}
+
+/// Cheap energy VAD over 20 ms frames. Prevents Whisper hallucinations on quiet
+/// windows and lets the native DLL suppress false "not recognised" prompts after
+/// the engineer finishes speaking.
+fn analyze_speech(samples: &[i16], sample_rate: u32) -> SpeechActivity {
+    let frame_len = ((sample_rate as usize) * 20 / 1000).max(1);
+    let mut frame_rms = Vec::new();
+    for frame in samples.chunks_exact(frame_len) {
+        let mean = frame.iter().map(|&s| f64::from(s)).sum::<f64>() / frame_len as f64;
+        let power = frame
+            .iter()
+            .map(|&s| {
+                let d = f64::from(s) - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / frame_len as f64;
+        frame_rms.push(power.sqrt());
+    }
+    if frame_rms.is_empty() {
+        return SpeechActivity {
+            detected: false,
+            peak_frame_rms: 0.0,
+            noise_floor_rms: 0.0,
+            active_frames: 0,
+            threshold: 0.0,
+        };
+    }
+    let mut sorted = frame_rms.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let noise_floor = sorted[sorted.len() / 5];
+    let peak = *sorted.last().unwrap_or(&0.0);
+    let threshold = (noise_floor * 2.8).max(350.0);
+    let speech_frames = frame_rms.iter().filter(|&&rms| rms > threshold).count();
+    SpeechActivity {
+        detected: speech_frames >= 4,
+        peak_frame_rms: peak,
+        noise_floor_rms: noise_floor,
+        active_frames: speech_frames,
+        threshold,
+    }
+}
+
 /// Convert Traditional Chinese characters to Simplified Chinese on Windows via
 /// Win32 `LCMapStringEx(LCMAP_SIMPLIFIED_CHINESE)` plus explicit normalization
 /// for ambiguous/merged forms skipped by Windows (e.g. 後->后, 麼->么, 裡->里).
@@ -1446,6 +1534,49 @@ pub(crate) fn to_simplified_chinese(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn background_noise(samples: usize) -> Vec<i16> {
+        let mut state: u32 = 0x1234_5678;
+        (0..samples)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (((state >> 16) as i32 - 32_768) / 400) as i16
+            })
+            .collect()
+    }
+
+    #[test]
+    fn silence_is_not_detected_as_speech() {
+        let activity = analyze_speech(&vec![0i16; 32_000], 16_000);
+        assert!(!activity.detected);
+        assert_eq!(activity.active_frames, 0);
+    }
+
+    #[test]
+    fn speech_energy_burst_is_detected() {
+        let mut samples = background_noise(24_000);
+        for (index, sample) in samples.iter_mut().enumerate().skip(6_400).take(6_400) {
+            let t = (index - 6_400) as f32 / 16_000.0;
+            let envelope = (std::f32::consts::PI * t / 0.4).sin().max(0.0);
+            let wave = (2.0 * std::f32::consts::PI * 220.0 * t).sin();
+            *sample = (*sample as f32 + 8_000.0 * envelope * wave) as i16;
+        }
+        let activity = analyze_speech(&samples, 16_000);
+        assert!(activity.detected);
+        assert!(activity.active_frames >= 4);
+    }
+
+    #[test]
+    fn short_transient_is_not_treated_as_speech() {
+        let mut samples = background_noise(24_000);
+        for (index, sample) in samples.iter_mut().enumerate().skip(6_400).take(480) {
+            let t = (index - 6_400) as f32 / 16_000.0;
+            let wave = (2.0 * std::f32::consts::PI * 220.0 * t).sin();
+            *sample = (*sample as f32 + 8_000.0 * wave) as i16;
+        }
+        let activity = analyze_speech(&samples, 16_000);
+        assert!(!activity.detected);
+    }
 
     #[cfg(windows)]
     #[test]

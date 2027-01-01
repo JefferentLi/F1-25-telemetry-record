@@ -801,24 +801,38 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>, stop: A
                     }
                 }
             } else {
-                let (heard_text, capture_summary, stt_error) =
-                    match stop_mic_and_transcribe_detailed(&cfg, &cache_dir) {
-                        Ok(res) => {
-                            let err = if res.heard_text.is_empty() {
-                                Some(format!(
-                                    "STT ({}) returned empty text (no speech recognized).",
-                                    cfg.stt_provider.as_str()
-                                ))
-                            } else {
-                                None
-                            };
-                            (res.heard_text, Some(res.capture_summary), err)
-                        }
-                        Err(err) => {
-                            eprintln!("STT error: {err}");
-                            (String::new(), None, Some(err))
-                        }
-                    };
+                let capture = stop_mic_and_transcribe_detailed(&cfg, &cache_dir);
+                let (
+                    heard_text,
+                    capture_summary,
+                    speech_detected,
+                    speech_peak_rms,
+                    noise_floor_rms,
+                    stt_error,
+                ) = match &capture {
+                    Ok(res) => {
+                        let err = if res.heard_text.is_empty() && res.speech_detected {
+                            Some(format!(
+                                "STT ({}) returned empty text (speech detected but not recognized).",
+                                cfg.stt_provider.as_str()
+                            ))
+                        } else {
+                            None
+                        };
+                        (
+                            res.heard_text.clone(),
+                            Some(res.capture_summary.clone()),
+                            res.speech_detected,
+                            res.speech_peak_rms,
+                            res.noise_floor_rms,
+                            err,
+                        )
+                    }
+                    Err(err) => {
+                        eprintln!("STT error: {err}");
+                        (String::new(), None, false, 0.0, 0.0, Some(err.clone()))
+                    }
+                };
                 {
                     let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                     guard.radio_hub.last_heard_text = Some(heard_text.clone());
@@ -828,7 +842,16 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<AppState>>, stop: A
                     guard.radio_hub.last_stt_error = stt_error;
                     guard.bump_ui_version();
                 }
-                send_json(&mut stream, "200 OK", &json!({ "heard_text": heard_text }));
+                let mut payload = json!({
+                    "heard_text": heard_text,
+                    "speech_detected": speech_detected,
+                    "speech_peak_rms": speech_peak_rms,
+                    "noise_floor_rms": noise_floor_rms,
+                });
+                if let Err(err) = &capture {
+                    payload["error"] = json!(err);
+                }
+                send_json(&mut stream, "200 OK", &payload);
             }
         }
         ("POST", "/api/v1/radio/ask") => {

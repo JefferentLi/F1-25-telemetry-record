@@ -342,6 +342,24 @@ std::string to_simplified_chinese(std::string_view utf8)
     return out;
 }
 
+void post_driver_transcript(std::string_view raw)
+{
+    if (raw.empty() || !rd::transcripts_supported())
+        return;
+    std::string text = sanitize_radio_text(to_simplified_chinese(raw));
+    if (text.empty())
+        return;
+    rd::Message msg;
+    msg.text = std::move(text);
+    int32_t vehicle = g_last_player_car_idx.load(std::memory_order_relaxed);
+    msg.vehicle = (vehicle >= 0 && vehicle <= 21) ? static_cast<uint8_t>(vehicle) : static_cast<uint8_t>(0);
+    msg.role = rd::Role::driver;
+    msg.category = rd::Category::other;
+    msg.transcript = true;
+    rd::Posted posted = rd::post(msg);
+    swofty::log("[ai-engineer] driver transcript '%s' -> %s", msg.text.c_str(), rd::name(posted.result));
+}
+
 struct HttpResponse {
     DWORD status = 0;
     std::string body;
@@ -1058,18 +1076,30 @@ void process_task(const WorkerTask &task)
                     }
                     return;
                 }
-                vc::Result hr = vc::heard(heard, heard.empty() ? 0.0f : 1.0f);
-                if (hr != vc::Result::ok) {
-                    swofty::log("[ai-engineer] voice::heard failed (%s): %.*s", vc::name(hr),
-                                static_cast<int>(heard.size()), heard.data());
-                }
-                if (!heard.empty() && !vc::live()) {
-                    enqueue_task({WorkerTask::Kind::AskText, "voice", std::string(heard)});
+                bool speech_detected = val["speech_detected"].as_bool(false);
+                if (!heard.empty()) {
+                    post_driver_transcript(heard);
+                    vc::Result hr = vc::heard(heard, 1.0f);
+                    if (hr != vc::Result::ok) {
+                        swofty::log("[ai-engineer] voice::heard failed (%s): %.*s", vc::name(hr),
+                                    static_cast<int>(heard.size()), heard.data());
+                    }
+                    if (!vc::live()) {
+                        enqueue_task({WorkerTask::Kind::AskText, "voice", std::string(heard)});
+                    }
+                } else if (speech_detected) {
+                    swofty::log("[ai-engineer] speech was detected but not transcribed; reporting not recognised");
+                    vc::Result hr = vc::heard("", 0.0f);
+                    if (hr != vc::Result::ok) {
+                        swofty::log("[ai-engineer] voice::heard(empty) failed (%s)", vc::name(hr));
+                    }
+                } else {
+                    swofty::log("[ai-engineer] voice listen closed with no speech; not reporting an empty result");
                 }
                 return;
             }
         }
-        vc::heard("", 0.0f);
+        swofty::log("[ai-engineer] voice listen stop failed; not reporting an empty result");
         break;
     }
     case WorkerTask::Kind::AskText: {
@@ -1108,6 +1138,9 @@ void poll_outbound_radio()
                 swofty::log("[ai-engineer] early voice::heard(audio ack) failed (%s)", vc::name(hr));
             }
         } else {
+            if (!heard.empty()) {
+                post_driver_transcript(heard);
+            }
             vc::Result hr = vc::heard(heard, heard.empty() ? 0.0f : 1.0f);
             if (hr != vc::Result::ok) {
                 swofty::log("[ai-engineer] early voice::heard failed (%s): %.*s", vc::name(hr),
